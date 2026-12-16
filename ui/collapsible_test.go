@@ -170,6 +170,70 @@ func TestDynamicKeepsTextInputState(t *testing.T) {
 	}
 }
 
+// A text input inside a Modal Overlay rebuilt by an enclosing Dynamic keeps
+// the keyboard focus and its caret/selection across the rebuild, rather than
+// losing focus to the modal's first focusable button (e.g., when SafeArea or
+// app state changes as the iOS keyboard opens).
+func TestDynamicKeepsTextInputFocusInModalOverlay(t *testing.T) {
+	rev := NewSignal(0)
+	open := NewSignal(true)
+	higherModal := NewSignal(false)
+	title := NewSignal("hello")
+	var in *TextInputElement
+	tt := NewTester(func() {
+		Dynamic(func() {
+			_ = rev.Get()
+			if open.Get() {
+				Overlay(func() {
+					Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0)).Modal().Children(func() {
+						Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+							ButtonBase().Label("Grabber").Style(style.Width(40), style.Height(20))
+							in = TextInputBase(title)
+							in.Label("Title").Style(style.Width(200), style.Height(30))
+						})
+					})
+				})
+			}
+			if higherModal.Get() {
+				Overlay(func() {
+					Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0)).Modal().Children(func() {
+						ButtonBase().Label("TopModalBtn").Style(style.Width(80), style.Height(30))
+					})
+				})
+			}
+		})
+	}, 300, 300)
+	defer tt.Close()
+
+	tt.Click("Title")
+	if !tt.Focused("Title") {
+		t.Fatalf("expected Title focused after click")
+	}
+	tt.Key(0, KeyLeft)
+
+	// Two rapid rebuilds before a frame must keep focus on Title and preserve caret.
+	rev.Set(1)
+	rev.Set(2)
+	tt.Frame()
+	if !tt.Focused("Title") {
+		t.Fatalf("Title lost focus after Dynamic rebuild of Modal Overlay")
+	}
+	if a, b := in.TextSelection(); a != 4 || b != 4 {
+		t.Fatalf("caret after overlay rebuild = %d..%d, want 4..4", a, b)
+	}
+	tt.Type("!")
+	if title.Peek() != "hell!o" {
+		t.Fatalf("typing after overlay rebuild gave %q, want %q", title.Peek(), "hell!o")
+	}
+
+	// Opening a higher modal overlay on top must take focus away from Title.
+	higherModal.Set(true)
+	tt.Frame()
+	if tt.Focused("Title") || !tt.Focused("TopModalBtn") {
+		t.Fatalf("higher modal should take focus: Title=%v TopModalBtn=%v", tt.Focused("Title"), tt.Focused("TopModalBtn"))
+	}
+}
+
 func TestAccordion(t *testing.T) {
 	general, privacy, advanced := NewSignal(true), NewSignal(false), NewSignal(false)
 	tt := NewTester(func() {

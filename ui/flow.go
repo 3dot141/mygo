@@ -249,7 +249,7 @@ func (d *dynamic) run(fn func()) {
 	var focus focusPath
 	var from any // the focused element's widget, as a text input's editor
 	refocus, visible := false, e.focusVisible
-	if d.shown != nil && e.focused != 0 && e.focused != id && e.within(e.focused, id) {
+	if d.shown != nil && e.focused != 0 && e.focused != id && e.withinOwned(e.focused, id) {
 		focus, refocus = e.pathOf(e.focused)
 		if x := e.ext[e.focused]; x != nil {
 			from = x.widget
@@ -324,26 +324,69 @@ func (d *dynamic) run(fn func()) {
 	if inspectorBuilt && d.rk != nil {
 		d.rk.log.ran(d, mount)
 	}
-	if refocus && (e.focused == 0 || e.n(e.focused).flags&flagExiting != 0) {
-		// Once the frame laid out what fn made, as a list mounts its rows
-		// then, the element in the focus's place takes the keyboard.
-		e.beforeLayout = append(e.beforeLayout, func() {
-			if e.focused != 0 && e.n(e.focused).flags&flagExiting == 0 {
-				return
+	if refocus && (e.focused == 0 || e.n(e.focused).flags&flagExiting != 0 || focus.layer >= 0) {
+		restore := func() bool {
+			n := e.at(focus)
+			if n == 0 || e.n(n).flags&(flagFocusable|flagTextInput) == 0 {
+				return false
 			}
-			if n := e.at(focus); n != 0 && e.n(n).flags&(flagFocusable|flagTextInput) != 0 {
-				e.setFocus(n, visible)
-				// A text input editing the same text goes on where the
-				// one before left it: its caret, its selection and its
-				// history of edits.
-				if x := e.ext[n]; x != nil && from != nil {
-					if c, ok := x.widget.(editCarrier); ok {
-						c.carry(from)
-					}
+			if tm := e.topModal(); tm >= 0 && e.layerIndex(n) < tm {
+				return false
+			}
+			e.setFocus(n, visible)
+			if e.focused != n {
+				return false
+			}
+			// A text input editing the same text goes on where the
+			// one before left it: its caret, its selection and its
+			// history of edits.
+			if x := e.ext[n]; x != nil && from != nil {
+				if c, ok := x.widget.(editCarrier); ok {
+					c.carry(from)
 				}
 			}
+			return true
+		}
+		if focus.layer >= 0 {
+			// Overlay layers created in fn are already mounted; restore focus
+			// immediately so a second rebuild before layout (or Modal's default
+			// first-focusable pick) never drops or shifts the overlay's focus,
+			// while still letting any AutoFocus queued in beforeLayout win.
+			var restored bool
+			untracked(func() { restored = restore() })
+			if restored {
+				return
+			}
+		}
+		// Once the frame laid out what fn made, as a list mounts its rows
+		// then, the element in the focus's place takes the keyboard.
+		stolen := e.focused
+		e.beforeLayout = append(e.beforeLayout, func() {
+			if e.focused != 0 && e.n(e.focused).flags&flagExiting == 0 && !(focus.layer >= 0 && e.focused == stolen) {
+				return
+			}
+			restore()
 		})
 	}
+}
+
+// withinOwned reports whether id is inside anc directly or inside an overlay
+// layer opened from within anc (including nested overlays).
+func (e *engine) withinOwned(id, anc nodeID) bool {
+	for range len(e.layers) + 1 {
+		if id == 0 {
+			return false
+		}
+		if e.within(id, anc) {
+			return true
+		}
+		i := e.layerIndex(id)
+		if i < 0 {
+			return false
+		}
+		id = e.layers[i].from
+	}
+	return false
 }
 
 // editCarrier is the editor of a text input, which takes the caret, the
