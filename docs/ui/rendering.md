@@ -24,6 +24,8 @@ slower than the CPU renderer.
 Environment variables:
 
 - `MYGO_GPU=0` forces the CPU renderer on every platform.
+- `MYGO_PARTIAL=0` draws every frame whole instead of redrawing only
+  damaged rectangles.
 - `MYGO_GPU=1` on Linux takes Vulkan even on a software driver
   (lavapipe).
 - `MYGO_GPU_DEVICE` on Linux picks one of several GPUs, by its index in
@@ -75,7 +77,16 @@ present may wait for it too; to see how fast frames could come, set
 ## Headless and video rendering
 
 - `ui.Render(view, width, height, scale)` mounts a view, renders one frame
-  on the CPU and returns an `*image.RGBA`.
+  on the CPU and returns an `*image.RGBA`. The view uses the signals'
+  graph, so call it where the windows' views run: on the main thread once
+  a window shows.
+- `ui.RenderDraw(width, height, scale, func(p *ui.Painter, r ui.Rect))`
+  draws with a function, as `Element.Draw` does, on the CPU, and returns
+  an `*image.RGBA`. It has no view, no signals and its own text system,
+  so it runs on any goroutine, several at a time, while windows draw:
+  frames sent to a video output from the same function a window's
+  element draws with. The function takes what it draws as values, not
+  from signals the windows write.
 - `ui.NewRecorder(view, ui.RecorderOptions{...})` drives a retained view
   frame by frame at explicit timestamps for offscreen GPU or CPU video
   encoding (used by `plugins/render`). Recorders share the signals'

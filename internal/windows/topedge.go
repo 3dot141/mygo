@@ -19,10 +19,11 @@ import "unsafe"
 // invisible outside the window and which resize it. On Windows 10 they go
 // to the client area too (frameCalcSize), as DWM draws a visible line along
 // their inner edge that nothing covers otherwise, and side edges, windows
-// like the top edge as wide as those borders were (frameInset), take their
-// place along the left, the right and the bottom. They answer the system's
-// hit test above the content, whatever window shows it: WebView2's, of
-// another process, never lets the window answer for it.
+// like the top edge half as wide as those borders were (frameInset/2),
+// so that content against the edge, like a scrollbar, stays clickable,
+// take their place along the left, the right and the bottom. They answer
+// the system's hit test above the content, whatever window shows it:
+// WebView2's, of another process, never lets the window answer for it.
 
 // resizeCornerSize is how far from a corner the edges resize the corner,
 // as Chromium's frames do.
@@ -36,13 +37,14 @@ const (
 )
 
 // newEdges creates the edges of a window without a caption: the top edge,
-// and the side edges on Windows 10. Flyouts, which never resize, have none.
+// and the side edges on Windows 10. Create them only once the window can
+// be resized. Flyouts never have them.
 func (w *window) newEdges() {
-	if !w.captionless() || w.opts.Flyout != nil {
+	if w.topEdge != 0 || !w.captionless() || w.opts.Flyout != nil || !w.IsResizable() {
 		return
 	}
 	w.topEdge = w.newEdge()
-	if windows11() {
+	if w.topEdge == 0 || windows11() {
 		return
 	}
 	for i := range w.sideEdges {
@@ -89,7 +91,10 @@ func (w *window) layoutEdges() {
 	if w.sideEdges[0] == 0 {
 		return
 	}
-	b := w.frameInset
+	// The edges take half of the band, not all of it: the other half stays
+	// clickable for content against the edge, like a scrollbar, which full
+	// width edges would partly cover.
+	b := w.frameInset / 2
 	if b <= 0 {
 		show = swpHideWindow
 	}

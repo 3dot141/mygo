@@ -899,16 +899,18 @@ func TestSurfaceTyping(hwnd uintptr, vk byte, char rune, mods ...byte) bool {
 	setState.Call(uintptr(unsafe.Pointer(&state)))
 	defer setState.Call(uintptr(unsafe.Pointer(&saved)))
 	down, chr, up := uint32(wmKeyDown), uint32(wmChar), uint32(wmKeyUp)
+	lp := uintptr(1)
 	if state[vkMenu] != 0 {
 		down, chr, up = wmSysKeyDown, wmSysChar, wmSysKeyUp
+		lp |= 1 << 29 // Alt is held, without which Alt+F4 closes nothing
 	}
-	procSendMessageW.Call(w.surface.hwnd, uintptr(down), uintptr(vk), 1)
+	procSendMessageW.Call(w.surface.hwnd, uintptr(down), uintptr(vk), lp)
 	if char != 0 {
 		for _, u := range utf16.Encode([]rune{char}) {
-			procSendMessageW.Call(w.surface.hwnd, uintptr(chr), uintptr(u), 1)
+			procSendMessageW.Call(w.surface.hwnd, uintptr(chr), uintptr(u), lp)
 		}
 	}
-	procSendMessageW.Call(w.surface.hwnd, uintptr(up), uintptr(vk), 1|3<<30)
+	procSendMessageW.Call(w.surface.hwnd, uintptr(up), uintptr(vk), lp|3<<30)
 	return true
 }
 
@@ -1074,6 +1076,15 @@ func TestMaximizedRects(hwnd uintptr) (window, shown, client, monitor, work [4]i
 // from borders outside it.
 func TestSideEdges() bool { return !windows11() }
 
+// TestFrameInset reports the Windows 10 border thickness absorbed into the
+// client area of a captionless window (frameCalcSize), in pixels.
+func TestFrameInset(hwnd uintptr) int32 {
+	if w := theBackend.windows[hwnd]; w != nil {
+		return w.frameInset
+	}
+	return 0
+}
+
 // TestHitTest reports what Windows' hit test answers at a point of a
 // window, in pixels from the top-left of its client area (negative from
 // the right or the bottom): the answer of the topmost visible window
@@ -1162,6 +1173,23 @@ func TestGDIObjects() int {
 	process, _ := syscall.GetCurrentProcess()
 	n, _, _ := user32.NewProc("GetGuiResources").Call(uintptr(process), grGDIObjects)
 	return int(n)
+}
+
+// TestClickPage left-clicks (x, y), in CSS pixels, in the page of a
+// window's web view, with the mouse events of the DevTools protocol, as a
+// mouse does. It reports false for a window without a web view.
+func TestClickPage(hwnd uintptr, x, y float64) bool {
+	w := theBackend.windows[hwnd]
+	if w == nil || w.webview == 0 {
+		return false
+	}
+	w.devtools("Input.dispatchMouseEvent", fmt.Sprintf(`{"type":"mousePressed","x":%g,"y":%g,"button":"left","buttons":1,"clickCount":1}`, x, y), func(string, error) {
+		if w.closed || w.webview == 0 {
+			return
+		}
+		w.devtools("Input.dispatchMouseEvent", fmt.Sprintf(`{"type":"mouseReleased","x":%g,"y":%g,"button":"left","buttons":0,"clickCount":1}`, x, y), nil)
+	})
+	return true
 }
 
 // TestRightClickPage right-clicks (x, y), in CSS pixels, in the page of a

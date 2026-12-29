@@ -104,12 +104,16 @@ func TestTouchTapOutsideTextInputStillDismissesImmediately(t *testing.T) {
 	tt.Focus("Message")
 	tt.Frame()
 
-	// Tapping empty space above the composer dismisses focus immediately on FingerDown.
+	// Tapping empty space above the composer defers blur until FingerUp (liftFocus)
+	// so panning does not prematurely hide the keyboard, while a tap still dismisses it.
 	tt.FingerDown(Point{X: 195, Y: 100})
-	if blurs != 1 {
-		t.Fatalf("expected tap on empty space to blur immediately on FingerDown, got blurs=%d", blurs)
+	if blurs != 0 {
+		t.Fatalf("expected liftFocus to hold focus on FingerDown, got blurs=%d", blurs)
 	}
 	tt.FingerUp(Point{X: 195, Y: 100})
+	if blurs != 1 {
+		t.Fatalf("expected tap on empty space to blur on FingerUp, got blurs=%d", blurs)
+	}
 }
 
 func TestTouchTapNearButtonInsideRouterWithOpenKeyboardFiresOnFirstTap(t *testing.T) {

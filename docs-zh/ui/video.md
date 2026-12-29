@@ -141,7 +141,7 @@ func (f *frames) Rewind() error { f.next = 0; return nil }
 | -------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | macOS    | AVFoundation（`AVPlayer`），用 VideoToolbox 解码          | 由 IOSurface 支撑的 NV12 `CVPixelBuffer`，Metal 把它们包装为纹理：无复制                                  |
 | Windows  | Media Foundation（`IMFMediaEngine`），用 DXVA 解码        | 引擎在自己的 Direct3D 设备上转换成的 BGRA 纹理，与窗口的设备共享：在 GPU 上复制一次   |
-| Linux    | GStreamer 1.x（`playbin`），安装了 VA-API 时用它解码 | NV12 平面，每像素 1.5 字节，OpenGL 按原样上传，由着色器转换                               |
+| Linux    | GStreamer 1.x（`playbin`），安装了 VA-API 时用它解码 | 来自 GPU 解码器的 NV12 DMA-BUF（GStreamer 1.24 及更高版本），由 Vulkan 直接导入：无复制；否则为 NV12 平面，每像素 1.5 字节，渲染器按原样上传，由着色器转换 |
 | 浏览器 | video 元素                                             | 元素本身，WebGL 从 GPU 到 GPU 上传                                                                            |
 
 `video.Open` 打开文件，`video.OpenURL` 打开 `file:`、`http:` 或 `https:` URL 或 HLS 播放列表，`video.OpenData` 打开内存中的字节，无需写入临时文件。`video.ErrUnsupported` 表示系统没有视频框架（如 Linux 上没有 GStreamer 及其基础插件），让应用可以回退到 GIF。
@@ -195,6 +195,18 @@ iOS 自己播放或暂停视频时，`Playing` 和 `IsPlaying` 会随之变化�
 应用需要 `audio` 后台模式，在 `mygo.json` 的 `ios.backgroundModes` 中设置。MyGo 准备画中画时把音频会话类别设为 `playback`。
 
 在其他系统上，这些方法什么也不做。页面有自己的画中画，即 `Page.TogglePictureInPicture`。Android 把整个 activity 放进画中画，而不是单个播放器。
+
+## 系统的播放器
+
+`NativePlayer` 返回播放视频的系统媒体框架对象，用于 MyGo 没有封装的功能。例如，应用可以把它交给 AVKit 的 AirPlay 选择器（`AVRoutePickerView.player`），将视频发送到电视。
+
+| 系统 | `NativePlayer` 返回 | 要保留它，调用 |
+| --- | --- | --- |
+| macOS 和 iOS | `AVPlayer` | `retain` |
+| Windows | `IMFMediaEngine` | `AddRef` |
+| Linux | GStreamer 的 `playbin`（`GstElement`） | `gst_object_ref` |
+
+在浏览器中、对于解码器的视频，以及播放器关闭之后，它返回 0。该对象是借用的：`Close` 会释放它。可以用它切换输出和观察视频，但播放、暂停和跳转请使用 `VideoPlayer`，它保存着自己的状态。请在主线程上调用。
 
 ## 辅助功能
 

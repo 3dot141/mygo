@@ -46,14 +46,14 @@ Tablet         Tablet                                Android     emulator   shut
 
 Go 代码的改动大约两秒生效：宿主的 Swift 保持已编译状态，iOS 上把新的可执行文件放进已安装的应用，Android 上不经 Gradle 就把新的库传给可调试的应用。宿主、插件、资源或配置的改动则会重新构建并安装整个应用。
 
-Go 无法替换正在运行的程序中的代码，所以每次改动都会重启应用，而应用会回到原来的位置。滚动位置和 `ui.Router` 所在的页面会自动恢复。一行代码就能恢复应用自己的值，包括其信号的值和未导出的字段，不需要在类型上加标签或方法：
+Go 无法替换正在运行的程序中的代码，所以每次改动都会重启应用，视图会按创建时的状态重新开始，包括滚动位置。一行代码就能恢复应用自己的值、其信号的值以及 `ui.Router`，包括未导出的字段，不需要在类型上加标签或方法：
 
 ```go
 a := &app{tab: 0}
 mygo.KeepState(a)
 ```
 
-系统在后台结束应用后，它也会让应用这样恢复。它保留的是数据：函数、通道、接口和指向其他包类型的指针保持程序创建时的样子，类型被这次改动修改过的字段也保持新建时的值。需要更多控制时，可以用 `App.OnSaveState` 和 `App.RestoredState`。这些在桌面上的 `mygo dev` 下同样可用。
+系统在后台结束应用后，它也会让应用这样恢复。它保留的是数据：函数、通道、接口和指向其他模块类型的指针保持程序创建时的样子，类型被这次改动修改过的字段也保持新建时的值。需要更多控制时，可以用 `App.OnSaveState` 和 `App.RestoredState`。这些在桌面上的 `mygo dev` 下同样可用。
 
 开发版应用名为“<name> Dev”，标识符为“<identifier>.dev”，与桌面上相同，因此可以与正式版并存。
 
@@ -84,6 +84,7 @@ mygo.KeepState(a)
 - **对话框**：消息框是系统的警告框；`Dialog.Open` 显示系统的文稿选择器，并在应用的临时文件中提供所选文件的副本。`Dialog.Save` 提供一个用于写入的临时文件；`Dialog.SaveCopy` 让用户选择应用生成的文件存放到哪里。
 - **文件**：`WatchFiles` 与桌面上一样监视应用的目录。
 - **密钥**在 iOS 上存入钥匙串，在 Android 上存入应用的存储，并用 Android 密钥库中的密钥加密。
+- **Cookie**：`mygo.Cookies` 和 `Session.Cookies` 读取和更改应用页面的 Cookie，包括 `HttpOnly` 的，所以通过页面让用户登录的应用可以用得到的会话调用 API。在 iOS 上，它们是会话的 `WKWebsiteDataStore` 的 Cookie，与 macOS 上一样，`NewSession` 和 `NewEphemeralSession` 也可用。在 Android 上，它们是应用所有 web 视图共享的 `CookieManager` 的 Cookie：`List` 需要 `CookieFilter.URL`，并且不支持默认会话以外的会话及其 Cookie（`ErrUnsupported`）。`ClearBrowsingData` 在 iOS 上清除所有类型的数据，在 Android 上只清除 Cookie（[Cookie](../app.md#cookie)）。
 - **通知**第一次使用时会请求用户的许可。
 - 手机没有的功能什么都不做：菜单栏、托盘、程序坞、全局快捷键、更新器（应用由应用商店更新）。
 

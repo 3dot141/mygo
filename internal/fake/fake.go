@@ -30,9 +30,14 @@ var ErrNoReply = errors.New("fake: no reply")
 type Backend struct {
 	h      platform.AppHandler
 	mainID atomic.Uint64 // set by Init, read from any goroutine
-	signal chan struct{}
-	wake   chan struct{}
-	quit   chan struct{}
+	signal   chan struct{}
+	wake     chan struct{}
+	quit     chan struct{}
+	frameReq chan struct{}
+	// FrameRate, when positive, makes Run draw frames for open surfaces
+	// that called RequestFrame, paced to at most FrameRate frames per
+	// second and idle when no surface asked for one.
+	FrameRate float64
 	// IgnoresQuit makes Quit leave the event loop running, as AppKit's
 	// has been seen to; Quits counts the calls.
 	IgnoresQuit bool
@@ -194,16 +199,26 @@ type Backend struct {
 	// secretError, when set, is what every Secrets call fails with.
 	secretError error
 	// secrets holds the stored secrets by service and account.
-	secrets map[[2]string][]byte
+	secrets map[[2]string]storedSecret
+	// secretPrompt answers the prompts of secrets stored with a presence
+	// (OnSecretPrompt).
+	secretPrompt func(service, account, prompt string) error
+}
+
+// storedSecret is a secret and how it was stored.
+type storedSecret struct {
+	value   []byte
+	options platform.SecretOptions
 }
 
 // New creates a fake backend.
 func New() *Backend {
 	return &Backend{
-		signal:  make(chan struct{}, 1),
-		wake:    make(chan struct{}, 1),
-		quit:    make(chan struct{}),
-		hotkeys: map[int]string{},
+		signal:   make(chan struct{}, 1),
+		wake:     make(chan struct{}, 1),
+		quit:     make(chan struct{}),
+		frameReq: make(chan struct{}, 1),
+		hotkeys:  map[int]string{},
 	}
 }
 
@@ -225,16 +240,110 @@ func (b *Backend) Init(h platform.AppHandler, _ platform.AppOptions) error {
 }
 
 func (b *Backend) Run() error {
+	var interval time.Duration
+	if b.FrameRate > 0 {
+		interval = time.Duration(float64(time.Second) / b.FrameRate)
+	}
+	var (
+		timer     *time.Timer
+		timerC    <-chan time.Time
+		lastFrame time.Time
+	)
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	scheduleFrame := func() {
+		if interval <= 0 || timer != nil {
+			return
+		}
+		var wait time.Duration
+		if !lastFrame.IsZero() {
+			if rem := interval - time.Since(lastFrame); rem > 0 {
+				wait = rem
+			}
+		}
+		timer = time.NewTimer(wait)
+		timerC = timer.C
+	}
+	drawFrames := func() {
+		timer = nil
+		timerC = nil
+		// Drain frameReq before ticking; any request made during a frame
+		// is caught by tickFrames returning true and arms the next tick.
+		select {
+		case <-b.frameReq:
+		default:
+		}
+		lastFrame = time.Now()
+		if b.tickFrames() {
+			scheduleFrame()
+		}
+	}
+
 	b.h.Ready()
 	for {
+		// Check quit first so continuous frames or signals cannot starve it.
+		if b.isQuit() {
+			return nil
+		}
 		select {
 		case <-b.quit:
 			return nil
 		case <-b.signal:
 			b.h.Dispatch()
 		case <-b.wake:
+		case <-b.frameReq:
+			if interval > 0 {
+				scheduleFrame()
+			}
+		case <-timerC:
+			drawFrames()
 		}
 	}
+}
+
+func (b *Backend) isQuit() bool {
+	select {
+	case <-b.quit:
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *Backend) requestFrame() {
+	if b.frameReq == nil {
+		return
+	}
+	select {
+	case b.frameReq <- struct{}{}:
+	default:
+	}
+}
+
+// tickFrames draws one frame for each open window whose surface asked for
+// one, and reports whether any open surface still has a frame requested.
+func (b *Backend) tickFrames() bool {
+	for _, w := range b.Windows() {
+		if b.isQuit() {
+			return false
+		}
+		if w.IsClosed() || w.surface == nil {
+			continue
+		}
+		w.surface.Frame()
+	}
+	if b.isQuit() {
+		return false
+	}
+	for _, w := range b.Windows() {
+		if !w.IsClosed() && w.surface != nil && w.surface.FrameRequested() {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *Backend) Quit() {
@@ -561,6 +670,7 @@ func (b *Backend) ShowNotification(n *platform.Notification, done func(error)) {
 	}
 	// A copy, as a real backend keeps its own.
 	c := *n
+	c.Actions = slices.Clone(n.Actions)
 	b.notifications = append(b.removeNotification(n.ID), &c)
 	b.mu.Unlock()
 	done(nil)
@@ -612,6 +722,14 @@ func (b *Backend) Notification(id string) *platform.Notification {
 // does. It runs on the main thread, like the backends report it.
 func (b *Backend) ClickNotification(id string) { b.h.NotificationClicked(id) }
 
+// ClickNotificationAction reports the user's tap of an action of a
+// notification, as the platform does: the notification is gone first. It
+// runs on the main thread, like the backends report it.
+func (b *Backend) ClickNotificationAction(id, action string) {
+	b.RemoveNotification(id)
+	b.h.NotificationAction(id, action)
+}
+
 // Window is a fake native window. Scripts evaluated in it are recorded.
 type Window struct {
 	b    *Backend
@@ -652,6 +770,8 @@ type Window struct {
 	pip     bool // TogglePictureInPicture
 	// ignoreMouse is what SetIgnoreMouseEvents was given last.
 	ignoreMouse bool
+	// contentProtection is what SetContentProtection was given last.
+	contentProtection bool
 	// Restored is the last state RestoreSessionState put back.
 	Restored []byte
 	// Dropped is what DroppedFiles returns, once.
@@ -691,6 +811,13 @@ type Window struct {
 	InputRegion []platform.Rect
 	// ThumbBar is what SetThumbBar set last.
 	ThumbBar []platform.ThumbButton
+	// fileChooserIntercept is what SetFileChooserIntercept set last, and
+	// fileChooserIntercepts records each value passed to it.
+	// OnFileChooserIntercept, when set, handles SetFileChooserIntercept on
+	// the main thread so tests can model asynchronous CDP acknowledgements.
+	fileChooserIntercept   bool
+	fileChooserIntercepts  []bool
+	OnFileChooserIntercept func(enabled bool, done func())
 	// DownloadControls records the ControlDownload calls, as
 	// "pause <url> <path>", "resume …", "cancel …" and "watch …".
 	DownloadControls []string
@@ -705,8 +832,18 @@ type Window struct {
 	// OnEval, when set, receives the scripts passed to Eval instead of
 	// recording them.
 	OnEval func(js string)
+	// Shares are the share sheets shown, with the anchor each pointed at;
+	// ShareError, when set, is what showing one fails with.
+	Shares     []Share
+	ShareError error
 
 	surface *Surface
+}
+
+// Share is a share sheet a window showed.
+type Share struct {
+	Items  platform.ShareItems
+	Anchor platform.Rect
 }
 
 // Surface returns the window's surface, nil unless it was created with
@@ -769,6 +906,19 @@ func (w *Window) SetIcon(png []byte) error {
 	w.Icon = png
 	w.mu.Unlock()
 	return nil
+}
+
+// Share records the share sheet, as a platform with one shows it.
+func (w *Window) Share(items *platform.ShareItems, anchor platform.Rect, done func(error)) {
+	w.mu.Lock()
+	err := w.ShareError
+	if err == nil {
+		c := *items
+		c.Files = slices.Clone(items.Files)
+		w.Shares = append(w.Shares, Share{c, anchor})
+	}
+	w.mu.Unlock()
+	done(err)
 }
 
 func (w *Window) PrintToPDF(o platform.PDFOptions, cb func([]byte, error)) {
@@ -924,7 +1074,8 @@ func (w *Window) SetHasShadow(bool)               {}
 func (w *Window) HasShadow() bool                 { return true }
 func (w *Window) SetIgnoreMouseEvents(v bool)     { w.mu.Lock(); w.ignoreMouse = v; w.mu.Unlock() }
 func (w *Window) IgnoresMouseEvents() bool        { w.mu.Lock(); defer w.mu.Unlock(); return w.ignoreMouse }
-func (w *Window) SetContentProtection(bool)       {}
+func (w *Window) SetContentProtection(v bool)     { w.mu.Lock(); w.contentProtection = v; w.mu.Unlock() }
+func (w *Window) ContentProtected() bool          { w.mu.Lock(); defer w.mu.Unlock(); return w.contentProtection }
 func (w *Window) SetVibrancy(string)              {}
 func (w *Window) SetVibrancyTint(*platform.Color) {}
 func (w *Window) SetActiveAppearance(v bool)      { w.mu.Lock(); w.active = v; w.mu.Unlock() }
@@ -938,6 +1089,36 @@ func (w *Window) SetThumbBar(buttons []platform.ThumbButton) error {
 	w.ThumbBar = append([]platform.ThumbButton(nil), buttons...)
 	w.mu.Unlock()
 	return nil
+}
+
+func (w *Window) SetFileChooserIntercept(enabled bool, done func()) {
+	w.mu.Lock()
+	w.fileChooserIntercept = enabled
+	w.fileChooserIntercepts = append(w.fileChooserIntercepts, enabled)
+	hook := w.OnFileChooserIntercept
+	w.mu.Unlock()
+	if hook != nil {
+		hook(enabled, done)
+		return
+	}
+	if done != nil {
+		done()
+	}
+}
+
+// FileChooserIntercept reports what SetFileChooserIntercept set last.
+func (w *Window) FileChooserIntercept() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.fileChooserIntercept
+}
+
+// FileChooserIntercepts returns the sequence of values passed to
+// SetFileChooserIntercept.
+func (w *Window) FileChooserIntercepts() []bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.fileChooserIntercepts)
 }
 
 // ActiveAppearance reports what SetActiveAppearance set last.
@@ -1915,6 +2096,20 @@ func (b *Backend) RightClickTray(i int) {
 	}
 }
 
+// OpenTrayMenu simulates the user opening the i-th tray icon's menu: its
+// MenuWillOpen, when it has one.
+func (b *Backend) OpenTrayMenu(i int) {
+	b.mu.Lock()
+	var h platform.TrayHandler
+	if i >= 0 && i < len(b.trayOrder) && b.trayOrder[i].menu != nil && !b.trayOrder[i].destroyed {
+		h = b.trayOrder[i].h
+	}
+	b.mu.Unlock()
+	if h != nil {
+		h.MenuWillOpen()
+	}
+}
+
 func (b *Backend) DragFilesOverTray(i int, over bool) {
 	b.mu.Lock()
 	var h platform.TrayHandler
@@ -2038,6 +2233,17 @@ func (s *Surface) RequestFrame() {
 	s.mu.Lock()
 	s.requests++
 	s.mu.Unlock()
+	if s.w != nil && s.w.b != nil {
+		s.w.b.requestFrame()
+	}
+}
+
+// FrameRequested reports whether the content asked for a frame that has not
+// been drawn yet.
+func (s *Surface) FrameRequested() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests > 0
 }
 
 func (s *Surface) PresentPixels(pix []byte, stride, width, height int) {
@@ -2110,6 +2316,13 @@ func (s *Surface) Frames() int {
 	return s.frames
 }
 
+// FrameSize returns the size of the last frame presented, in pixels.
+func (s *Surface) FrameSize() (int, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pixW, s.pixH
+}
+
 // Pixel returns the color of a pixel of the last frame, as BGRA.
 func (s *Surface) Pixel(x, y int) [4]byte {
 	s.mu.Lock()
@@ -2155,30 +2368,39 @@ func (s *Surface) Accessibility() (*platform.AccessTree, int) {
 // from any goroutine.
 type secrets struct{ b *Backend }
 
-func (s secrets) SetSecret(service, account string, secret []byte) error {
+func (s secrets) SetSecret(service, account string, secret []byte, options platform.SecretOptions) error {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
 	if s.b.secretError != nil {
 		return s.b.secretError
 	}
 	if s.b.secrets == nil {
-		s.b.secrets = map[[2]string][]byte{}
+		s.b.secrets = map[[2]string]storedSecret{}
 	}
-	s.b.secrets[[2]string{service, account}] = bytes.Clone(secret)
+	s.b.secrets[[2]string{service, account}] = storedSecret{bytes.Clone(secret), options}
 	return nil
 }
 
-func (s secrets) Secret(service, account string) ([]byte, error) {
+func (s secrets) Secret(service, account, prompt string) ([]byte, error) {
 	s.b.mu.Lock()
-	defer s.b.mu.Unlock()
-	if s.b.secretError != nil {
-		return nil, s.b.secretError
-	}
+	failure := s.b.secretError
 	v, ok := s.b.secrets[[2]string{service, account}]
+	answer := s.b.secretPrompt
+	s.b.mu.Unlock()
+	if failure != nil {
+		return nil, failure
+	}
 	if !ok {
 		return nil, platform.ErrSecretNotFound
 	}
-	return bytes.Clone(v), nil
+	// The user answers the prompt, as the system waits for them, outside
+	// the lock.
+	if v.options.Presence != platform.SecretPresenceNone && answer != nil {
+		if err := answer(service, account, prompt); err != nil {
+			return nil, err
+		}
+	}
+	return bytes.Clone(v.value), nil
 }
 
 func (s secrets) DeleteSecret(service, account string) error {
@@ -2197,7 +2419,27 @@ func (b *Backend) StoredSecret(service, account string) ([]byte, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	v, ok := b.secrets[[2]string{service, account}]
-	return bytes.Clone(v), ok
+	return bytes.Clone(v.value), ok
+}
+
+// StoredSecretOptions returns how the secret of service and account was
+// stored.
+func (b *Backend) StoredSecretOptions(service, account string) (platform.SecretOptions, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	v, ok := b.secrets[[2]string{service, account}]
+	return v.options, ok
+}
+
+// OnSecretPrompt answers the system's prompt that reading a secret stored
+// with a presence shows, with prompt, the app's reason: nil as the user
+// passes it, or what Secret fails with, as ErrSecretCanceled. Without fn
+// the user always passes. It may be called from any goroutine, and fn
+// runs on the goroutine reading the secret.
+func (b *Backend) OnSecretPrompt(fn func(service, account, prompt string) error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.secretPrompt = fn
 }
 
 // SetSecretError makes every Secrets call fail with err, or work again

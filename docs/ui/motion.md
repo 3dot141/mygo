@@ -414,7 +414,12 @@ pulse := ui.Keyframes([]ui.Keyframe{
 
 `ui.Loop(period, ease)` goes from 0 to 1 over and over, for as long as
 its component lasts. A spinner turns by `360 * spin.Get()` degrees with
-`spin := ui.Loop(time.Second, ui.Linear)`.
+`spin := ui.Loop(time.Second, ui.Linear)`. `c.DisableAnimations()` does
+not stop a loop, nor any sequence repeating for ever: it has no target to
+go to at once. What repeats for ever, a loop, keyframes or a timeline,
+holds still while the element it was made in is hidden, as in a page a
+router keeps, and the window asks for no frames for it. It goes on from
+where the time puts it as the element shows again.
 
 ### Timelines
 
@@ -469,6 +474,8 @@ given, so a color of the theme follows the theme.
 
 Under Reduce Motion, animated values go to their targets at once,
 keyframes and timelines end at their last values, and loops rest at 1.
+Those that repeat for ever, loops included, play again once Reduce
+Motion ends.
 For values that move nothing on screen, such as an opacity, set
 `Animation.NonMotion`, `KeyframeOptions.NonMotion` or
 `TimelineOptions.NonMotion` to keep them animating.
@@ -508,6 +515,31 @@ For work at a slower pace, the window's timers (`c.After`, see
 [Views](views.md#the-windows-services)) repaint only when due.
 `examples/blackhole` and `examples/confetti` move on frame loops;
 `examples/wind` paces itself with timers.
+
+## After a frame
+
+`ui.AfterFrame(fn)` runs `fn` after each frame the window lays out and
+presents, for as long as the component calling it lasts. It is for what is
+placed by where the frame put other things, where no element is there to
+attach to (`ui.AttachTo`, see [Overlays](overlays.md)), such as a menu
+beside a caret that a `Draw` paints:
+
+```go
+at := ui.NewSignal(ui.Point{})
+ui.AfterFrame(func() {
+	r := canvas.Bounds()
+	at.Set(ui.Point{X: r.X + caretX, Y: r.Y + caretY})
+})
+ui.Overlay(func() {
+	ui.Text("Suggestions").Style(s.Position(s.Absolute), s.Dynamic(func() s.Attr {
+		return s.Of(s.Left(at.Get().X), s.Top(at.Get().Y))
+	}))
+})
+```
+
+What `fn` sets shows in the next frame, and a signal set to the value it
+has asks for none. `AfterFrame` asks for no frames itself: a window at
+rest runs nothing. To follow an element's size alone, read `el.Size()`.
 
 ## Less motion, out-of-sight windows and testing
 

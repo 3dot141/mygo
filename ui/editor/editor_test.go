@@ -263,6 +263,8 @@ func TestCodeEditorNewlineInsideOtherComments(t *testing.T) {
 		{"trailing comment at its end", "go", "x := 1 // call|", "x := 1 // call\n|"},
 		{"block comment", "go", "x := 1 /* call|) */", "x := 1 /* call\n|) */"},
 		{"line marker in a block comment", "go", "/*// call|) */", "/*// call\n|) */"},
+		{"url in a block comment", "go", "/* https://example.com| more */", "/* https://example.com\n| more */"},
+		{"line marker in a multiline block comment", "go", "/*\nhttps://example.com| more\n*/", "/*\nhttps://example.com\n| more\n*/"},
 		{"line marker in a string", "go", "x := \"// call|)\"", "x := \"// call\n|)\""},
 		{"line marker in a string between brackets", "go", "s := \"a // b(|)\"", "s := \"a // b(\n\t|\n)\""},
 		{"line marker in a multiline string", "javascript", "const x = `foo\nbar // call|)`", "const x = `foo\nbar // call\n|)`"},
@@ -273,6 +275,154 @@ func TestCodeEditorNewlineInsideOtherComments(t *testing.T) {
 			ct.want(tc.want)
 		})
 	}
+}
+
+type wrappedHighlighter struct{ inner Highlighter }
+
+func (h *wrappedHighlighter) Edit(old, new Snapshot, changes []Change) {
+	h.inner.Edit(old, new, changes)
+}
+func (h *wrappedHighlighter) Highlight(last int, budget time.Duration) bool {
+	return h.inner.Highlight(last, budget)
+}
+func (h *wrappedHighlighter) Tokens(i int, text string, dst []Token) ([]Token, bool) {
+	return h.inner.Tokens(i, text, dst)
+}
+
+// splitCommentHighlighter splits a single block comment into two adjacent
+// TokenComment runs ("/*" and the rest), as a parser highlighter may.
+type splitCommentHighlighter struct{}
+
+func (splitCommentHighlighter) Edit(Snapshot, Snapshot, []Change) {}
+func (splitCommentHighlighter) Highlight(int, time.Duration) bool { return true }
+func (splitCommentHighlighter) Tokens(_ int, text string, dst []Token) ([]Token, bool) {
+	if strings.HasPrefix(text, "/*") && len(text) > 2 {
+		dst = append(dst, Token{End: 2, Kind: TokenComment}, Token{End: len(text), Kind: TokenComment})
+		return dst, true
+	}
+	if len(text) > 0 {
+		dst = append(dst, Token{End: len(text), Kind: TokenText})
+	}
+	return dst, true
+}
+
+func TestCodeEditorNewlineWithHighlighterFunc(t *testing.T) {
+	type mode struct {
+		name string
+		wrap func(Tokenizer) HighlighterFunc
+	}
+	modes := []mode{
+		{
+			name: "NewTokenHighlighter",
+			wrap: func(tok Tokenizer) HighlighterFunc {
+				return func(snap Snapshot, _ func()) Highlighter {
+					return NewTokenHighlighter(tok, snap)
+				}
+			},
+		},
+		{
+			name: "custom Highlighter",
+			wrap: func(tok Tokenizer) HighlighterFunc {
+				return func(snap Snapshot, _ func()) Highlighter {
+					return &wrappedHighlighter{inner: NewTokenHighlighter(tok, snap)}
+				}
+			},
+		},
+	}
+	cases := []struct {
+		name, lang, input, want string
+	}{
+		{"line marker in a block comment", "go", "/*// call|) */", "/*// call\n|) */"},
+		{"url in a block comment", "go", "/* https://example.com| more */", "/* https://example.com\n| more */"},
+		{"url in a multiline block comment", "go", "/*\nhttps://example.com| more\n*/", "/*\nhttps://example.com\n| more\n*/"},
+		{"block comment", "go", "x := 1 /* call|) */", "x := 1 /* call\n|) */"},
+		{"trailing line comment", "go", "x := 1 // call(|)", "x := 1 // call(\n// |)"},
+		{"trailing line comment with second marker", "go", "\tif x { // a // b|c", "\tif x { // a // b\n\t\t// |c"},
+		{"trailing line comment after block comment", "go", "/* note */ // call(|)", "/* note */ // call(\n// |)"},
+		{"trailing line comment after string", "go", "x := \"//\" // call(|)", "x := \"//\" // call(\n// |)"},
+		{"caret between slashes", "go", "x := 1 /|/a", "x := 1 /\n|/a"},
+		{"line marker in a string", "go", "x := \"// call|)\"", "x := \"// call\n|)\""},
+		{"lua trailing line comment", "lua", "local x = 1 -- call(|)", "local x = 1 -- call(\n-- |)"},
+	}
+	for _, m := range modes {
+		t.Run(m.name, func(t *testing.T) {
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					lang := *LanguageNamed(tc.lang)
+					lang.Tokenizer = m.wrap(lang.Tokenizer)
+					plain, sels := parseCarets(tc.input)
+					st := &State{Buffer: NewBuffer(plain)}
+					st.Buffer.SetLanguage(&lang)
+					ct := &editorTest{t: t, st: st}
+					ct.tt = newTester(func() {
+						focus(View(st).Style(fillStyle))
+					}, 600, 400)
+					if len(sels) > 0 {
+						st.SetSelections(sels...)
+					}
+					ct.tt.Frame()
+					ct.key(0, ui.KeyEnter)
+					ct.want(tc.want)
+				})
+			}
+			// Lua block comments use [[ and ]], which parseCarets reserves for selections.
+			t.Run("lua block comment with line marker", func(t *testing.T) {
+				lang := *LanguageNamed("lua")
+				lang.Tokenizer = m.wrap(lang.Tokenizer)
+				const before = "local x = 1 --[[ -- call"
+				st := &State{Buffer: NewBuffer(before + ") ]]")}
+				st.Buffer.SetLanguage(&lang)
+				tt := newTester(func() {
+					focus(View(st).Style(fillStyle))
+				}, 600, 400)
+				st.Select(len(before), len(before))
+				tt.Frame()
+				tt.Key(0, ui.KeyEnter)
+				if got, want := st.Buffer.String(), before+"\n) ]]"; got != want {
+					t.Fatalf("got %q, want %q", got, want)
+				}
+			})
+		})
+	}
+	// Adjacent comment tokens from a custom highlighter are merged before
+	// checking whether the comment begins with LineComment.
+	t.Run("split block comment tokens", func(t *testing.T) {
+		lang := *LanguageNamed("go")
+		lang.Tokenizer = HighlighterFunc(func(Snapshot, func()) Highlighter {
+			return splitCommentHighlighter{}
+		})
+		plain, sels := parseCarets("/*// call|) */")
+		st := &State{Buffer: NewBuffer(plain)}
+		st.Buffer.SetLanguage(&lang)
+		ct := &editorTest{t: t, st: st}
+		ct.tt = newTester(func() {
+			focus(View(st).Style(fillStyle))
+		}, 600, 400)
+		st.SetSelections(sels...)
+		ct.tt.Frame()
+		ct.key(0, ui.KeyEnter)
+		ct.want("/*// call\n|) */")
+	})
+	// Block comment immediately followed by a line comment (no space) still
+	// continues the line comment with NewTokenHighlighter.
+	t.Run("block comment touching line comment", func(t *testing.T) {
+		lang := *LanguageNamed("go")
+		tok := lang.Tokenizer
+		lang.Tokenizer = HighlighterFunc(func(snap Snapshot, _ func()) Highlighter {
+			return NewTokenHighlighter(tok, snap)
+		})
+		plain, sels := parseCarets("/* note */// call(|)")
+		st := &State{Buffer: NewBuffer(plain)}
+		st.Buffer.SetLanguage(&lang)
+		ct := &editorTest{t: t, st: st}
+		ct.tt = newTester(func() {
+			focus(View(st).Style(fillStyle))
+		}, 600, 400)
+		st.SetSelections(sels...)
+		ct.tt.Frame()
+		ct.key(0, ui.KeyEnter)
+		ct.want("/* note */// call(\n// |)")
+	})
 }
 
 // TestCodeEditorOutdent checks that typing what closes a block outdents
@@ -602,6 +752,52 @@ func TestCodeEditorKeepScrollbars(t *testing.T) {
 	}
 	if ct.st.ViewportHeight() != 400 {
 		t.Fatalf("ViewportHeight %v, want 400", ct.st.ViewportHeight())
+	}
+}
+
+// TestCodeEditorScrollbarMaxLengthRatioAndPreference verifies that
+// MaxLengthRatio caps the editor's scrollbar thumb with accurate drag
+// roundtrip, and that AlwaysShowScrollbars shows the thumb with the pointer
+// away unless NoScrollbars hides it.
+func TestCodeEditorScrollbarMaxLengthRatioAndPreference(t *testing.T) {
+	b := scrollbar{
+		Box: ui.Rect{W: 100, H: 204}, View: 200, Content: 210,
+		Style: ScrollbarStyle{MinLength: 24, MaxLengthRatio: 0.4},
+	}
+	if start, length := b.Thumb(); start != 2 || length != 80 {
+		t.Fatalf("capped editor thumb: start=%v length=%v, want 2, 80", start, length)
+	}
+	b.Offset = 5
+	start, _ := b.Thumb()
+	if got := b.OffsetAt(start); got < 4.99 || got > 5.01 {
+		t.Errorf("editor capped OffsetAt(Thumb()) = %v, want 5", got)
+	}
+
+	ct := newEditorTest(t, "go", "|package main\n\nfunc main() {}\n")
+	bar := func() []uint32 {
+		img := ct.tt.Image()
+		s := img.Bounds().Dx() / 600
+		var px []uint32
+		for y := 0; y < 400*s; y++ {
+			for x := (600 - scrollbarWidth) * s; x < 600*s; x++ {
+				c := img.RGBAAt(x, y)
+				px = append(px, uint32(c.R)<<24|uint32(c.G)<<16|uint32(c.B)<<8|uint32(c.A))
+			}
+		}
+		return px
+	}
+	ct.tt.Move(-10, -10)
+	ct.tt.Frame()
+	none := bar()
+	ct.tt.SetPreferences(ui.Preferences{AlwaysShowScrollbars: true})
+	ct.tt.Frame()
+	if slices.Equal(bar(), none) {
+		t.Fatal("AlwaysShowScrollbars did not show the editor's thumb with pointer away")
+	}
+	ct.st.NoScrollbars = true
+	ct.tt.Frame()
+	if !slices.Equal(bar(), none) {
+		t.Fatal("NoScrollbars painted a bar under AlwaysShowScrollbars")
 	}
 }
 

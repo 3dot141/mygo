@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 // Package vulkan draws scenes with Vulkan, on Linux's GPUs, as package
 // metal does on macOS and d3d11 on Windows: every op an instanced quad
@@ -54,6 +54,7 @@ import (
 	"weak"
 
 	"github.com/egoist/mygo/internal/gpu"
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/scene"
 )
 
@@ -77,6 +78,9 @@ type frameSlot struct {
 	// garbage is what frames before this one may read, freed once it is
 	// done.
 	garbage []*vkImage
+	// held are the frames of video in DMA-BUFs the frame reads, which it
+	// releases once done (video.go).
+	held []scene.DMABUFHolder
 	// sets holds the batches' descriptor sets of the frame, by what they
 	// bind.
 	sets map[[3]uintptr]uintptr
@@ -173,6 +177,11 @@ type Renderer struct {
 	empty    *vkImage
 	images   map[uint64]*texture
 	canvases map[uint64]*canvasTexture
+	// videos are the frames of video in DMA-BUFs imported, by their ID,
+	// and foreign those of them the frame being recorded acquired from
+	// their decoder (video.go).
+	videos  map[uint64]*videoImport
+	foreign []*vkImage
 	// blurred are the images of the images the frame draws blurred, the
 	// first used of them, and blurTmp those their passes go through.
 	blurred []*vkImage
@@ -201,6 +210,9 @@ type Renderer struct {
 	damage    []image.Rectangle
 	known     bool
 	pipelines gpu.Pipelines
+	// uploadedInstances is how many instances the last main-target
+	// drawBuilt uploaded to the GPU host buffer (for tests and benchmarks).
+	uploadedInstances int
 
 	// out is where a window's frames go: DMA-BUFs or memory (dmabuf.go).
 	out output
@@ -235,12 +247,26 @@ type scratch struct {
 	alloc     descriptorSetAllocateInfo
 	begin     commandBufferBeginInfo
 	fence     uintptr
+	spans     []instSpan
+	draws     []batchDraw
 }
+
+// instSpan is a contiguous range [lo, hi) of gpu.Builder.Instances to pack
+// into the frame's uploaded instance buffer during a partial redraw.
+type instSpan struct{ lo, hi int32 }
+
+// batchDraw is the packed (firstInstance, instanceCount) of a batch in the
+// uploaded instance buffer during a partial redraw; count == 0 skips it.
+type batchDraw struct{ first, count int32 }
 
 // newRenderer makes a renderer on the shared device; with software, one
 // drawing on the CPU will do.
 func newRenderer(software bool) (*Renderer, error) {
-	d, err := acquireDevice(software)
+	return newRendererFor(software, "", nil)
+}
+
+func newRendererFor(software bool, backend string, formats []platform.DMABUFFormat) (*Renderer, error) {
+	d, err := acquireDeviceFor(software, backend, formats)
 	if err != nil {
 		return nil, err
 	}
@@ -300,6 +326,11 @@ func (r *Renderer) waitSlot(i int) error {
 	}
 	clear(s.garbage)
 	s.garbage = s.garbage[:0]
+	for _, h := range s.held {
+		h.Release()
+	}
+	clear(s.held)
+	s.held = s.held[:0]
 	for _, m := range s.modules {
 		call(r.d.vk.destroyShaderModule, r.d.dev, m, 0)
 	}
@@ -348,11 +379,12 @@ func (r *Renderer) begin() error {
 			r.end()
 			return err
 		}
-		r.empty = im
 		if err := r.uploadImage(im, make([]byte, 4), 4, 4, []rectXYWH{{w: 1, h: 1}}); err != nil {
+			r.drop(im)
 			r.end()
 			return err
 		}
+		r.empty = im
 	}
 	return nil
 }
@@ -385,6 +417,7 @@ func (r *Renderer) end() error {
 	s := &r.slots[r.inUse]
 	d := r.d
 	r.slot = (r.inUse + 1) % ringSize
+	r.releaseForeign()
 	if err := check("vkEndCommandBuffer", call(d.vk.endCommandBuffer, s.cb)); err != nil {
 		r.err = err
 		return err
@@ -508,20 +541,24 @@ func (r *Renderer) syncAtlas(t *atlasImage, a *scene.Atlas, format uint32) error
 	}
 	if t.im == nil || t.gen != a.Generation() || t.im.w != a.W || t.im.h != a.H {
 		r.drop(t.im)
+		t.im = nil
 		im, err := r.newImage(a.W, a.H, format, imageUsageSampled|imageUsageTransferDst)
 		if err != nil {
-			t.im = nil
+			return err
+		}
+		if err := r.uploadImage(im, a.Pix, a.W*a.BPP, a.BPP, []rectXYWH{{w: a.W, h: a.H}}); err != nil {
+			r.drop(im)
 			return err
 		}
 		t.im, t.gen, t.ver = im, a.Generation(), a.Version()
-		return r.uploadImage(im, a.Pix, a.W*a.BPP, a.BPP, []rectXYWH{{w: a.W, h: a.H}})
+		return nil
 	}
 	rects, full := a.Changes(t.gen, t.ver)
 	if full {
 		rects = []image.Rectangle{image.Rect(0, 0, a.W, a.H)}
 	}
-	t.ver = a.Version()
 	if len(rects) == 0 {
+		t.ver = a.Version()
 		return nil
 	}
 	up := make([]rectXYWH, 0, len(rects))
@@ -531,7 +568,11 @@ func (r *Renderer) syncAtlas(t *atlasImage, a *scene.Atlas, format uint32) error
 			up = append(up, rectXYWH{rc.Min.X, rc.Min.Y, rc.Dx(), rc.Dy(), rc.Min.X, rc.Min.Y})
 		}
 	}
-	return r.uploadImage(t.im, a.Pix, a.W*a.BPP, a.BPP, up)
+	if err := r.uploadImage(t.im, a.Pix, a.W*a.BPP, a.BPP, up); err != nil {
+		return err // the next frame uploads them
+	}
+	t.ver = a.Version()
+	return nil
 }
 
 // imageTexture returns the view of an image's image, uploading it when
@@ -547,11 +588,19 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		}
 		return 0
 	}
-	if s := img.Surface; s != nil && s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil {
+	if s := img.Surface; s != nil && s.Format == scene.SurfaceNV12 && (s.Planes[1].Pix != nil || s.DMABUF != nil) {
 		if img.W > r.d.maxImage || img.H > r.d.maxImage {
 			return 0 // a frame of video larger than images can be
 		}
-		return r.planesTexture(img, s)
+		if s.DMABUF == nil {
+			return r.planesTexture(img, s)
+		}
+		if importVideo != nil {
+			if view := importVideo(r, img, s); view != 0 {
+				return view
+			}
+		}
+		// It could not be imported: its pixels, as an image's.
 	}
 	// An image larger than images can be goes to a smaller one.
 	w, h := gpu.TextureSize(img.W, img.H, r.d.maxImage)
@@ -638,6 +687,9 @@ func (r *Renderer) planesTexture(img *scene.Image, s *scene.Surface) uintptr {
 // chromaTexture returns the view of the chroma of a frame of video in
 // NV12, after imageTexture returned that of its luma, or 0.
 func (r *Renderer) chromaTexture(img *scene.Image) uintptr {
+	if s := img.Surface; s != nil && s.DMABUF != nil {
+		return r.dmabufChroma(s.DMABUF)
+	}
 	if t := r.images[img.ID()]; t != nil && t.chroma != nil {
 		return t.chroma.view
 	}
@@ -741,9 +793,9 @@ func (r *Renderer) drawCanvas(c *scene.Image) error {
 }
 
 // build builds the instances of s with d's builder, in the format r.cur
-// is, into the frame slot's host buffers, with the images they read and
-// the scene's descriptor set, and finds the pipeline of each batch,
-// returning the scene built.
+// is, readies the images they read (backdrops included), and finds the
+// pipeline of each batch, returning the scene built. Instances and stops
+// are uploaded in drawBuilt once the partial-redraw area is known.
 func (r *Renderer) build(s *scene.Scene, d *drawState) (*scene.Scene, error) {
 	d.b.ClipSkip = true
 	d.b.SplitCorners()
@@ -755,19 +807,206 @@ func (r *Renderer) build(s *scene.Scene, d *drawState) (*scene.Scene, error) {
 	if r.buildErr != nil {
 		return nil, r.buildErr
 	}
-	inst, err := r.uploadSlice(unsafe.Pointer(unsafe.SliceData(d.b.Instances)), len(d.b.Instances)*gpu.InstanceSize)
-	if err != nil {
-		return nil, err
-	}
-	stops, err := r.uploadSlice(unsafe.Pointer(unsafe.SliceData(d.b.Stops)), len(d.b.Stops)*4)
-	if err != nil {
-		return nil, err
-	}
 	if err := r.fitBackdrop(&d.b); err != nil {
 		return nil, err
 	}
+	var err error
+	d.pipes = d.pipes[:0]
+	for _, b := range d.b.Batches {
+		var pipe uintptr
+		if b.Count > 0 && !frameScissor(b.Scissor, s).Empty() {
+			if pipe, err = r.batchPipe(b, d.b.Instances); err != nil {
+				return nil, err
+			}
+		}
+		d.pipes = append(d.pipes, pipe)
+	}
+	return s, nil
+}
+
+// partialInstFilterThreshold is the minimum instance count of a single op
+// (e.g. a multi-line OpGlyphs run) above which individual instances are
+// tested against the partial damage rectangles after the op's bounds match.
+const partialInstFilterThreshold = 16
+
+func appendSpan(spans []instSpan, lo, hi int32) []instSpan {
+	if lo >= hi {
+		return spans
+	}
+	if n := len(spans); n > 0 && spans[n-1].hi == lo {
+		spans[n-1].hi = hi
+		return spans
+	}
+	return append(spans, instSpan{lo, hi})
+}
+
+// meetsRect reports whether r overlaps one of areas.
+func meetsRect(r image.Rectangle, areas []gpu.Scissor) bool {
+	if r.Empty() {
+		return false
+	}
+	for _, a := range areas {
+		if r.Min.X < int(a.Right) && r.Max.X > int(a.Left) && r.Min.Y < int(a.Bottom) && r.Max.Y > int(a.Top) {
+			return true
+		}
+	}
+	return false
+}
+
+// instMeets conservatively reports whether in may draw within any rectangle
+// of areas. Transformed instances are always kept (their op's bounds already
+// tested them).
+func instMeets(in *gpu.Instance, areas []gpu.Scissor) bool {
+	if in.Transform0[3] > 0.5 {
+		return true
+	}
+	pad := float32(2)
+	if k := in.Params[0]; k >= 0.5 && k < 1.5 {
+		pad = 3*in.Params[2] + 2
+	}
+	x0 := in.Rect[0] - pad
+	y0 := in.Rect[1] - pad
+	x1 := in.Rect[0] + in.Rect[2] + pad
+	y1 := in.Rect[1] + in.Rect[3] + pad
+	for _, a := range areas {
+		if x1 > float32(a.Left) && x0 < float32(a.Right) && y1 > float32(a.Top) && y0 < float32(a.Bottom) {
+			return true
+		}
+	}
+	return false
+}
+
+// planPartialInstances collects the spans of d.b.Instances that may draw
+// into areas, storing coalesced spans in r.scratch.spans and each batch's
+// packed (first, count) in r.scratch.draws. It returns the total packed
+// instance count.
+func (r *Renderer) planPartialInstances(s *scene.Scene, d *drawState, areas []gpu.Scissor) int32 {
+	batches := d.b.Batches
+	if cap(r.scratch.draws) < len(batches) {
+		r.scratch.draws = make([]batchDraw, len(batches))
+	}
+	draws := r.scratch.draws[:len(batches)]
+	r.scratch.draws = draws
+	spans := r.scratch.spans[:0]
+
+	var opBounds []image.Rectangle
+	if d == &r.drawState {
+		opBounds = r.diff.Bounds()
+	}
+	opStart := d.b.OpStart
+	nOps := len(opStart) - 1
+	useOps := nOps > 0 && len(opBounds) == nOps
+	insts := d.b.Instances
+
+	var total int32
+	op := 0
+	for i, b := range batches {
+		sc := d.b.Within(i, frameScissor(b.Scissor, s))
+		if b.Count == 0 || sc.Empty() || d.pipes[i] == 0 || !meets(sc, areas) {
+			draws[i] = batchDraw{}
+			continue
+		}
+		first := total
+		lo, hi := int32(b.Start), int32(b.Start+b.Count)
+		if !useOps || b.Effect != nil || b.Count <= 1 {
+			spans = appendSpan(spans, lo, hi)
+			total += hi - lo
+			draws[i] = batchDraw{first: first, count: hi - lo}
+			continue
+		}
+		if op > 0 && opStart[op] > lo {
+			op = 0
+		}
+		for op < nOps && opStart[op+1] <= lo {
+			op++
+		}
+		for k := op; k < nOps && opStart[k] < hi; k++ {
+			oLo, oHi := opStart[k], opStart[k+1]
+			if oLo >= oHi {
+				continue
+			}
+			if oLo < lo {
+				oLo = lo
+			}
+			if oHi > hi {
+				oHi = hi
+			}
+			if !meetsRect(opBounds[k], areas) {
+				continue
+			}
+			if oHi-oLo <= partialInstFilterThreshold {
+				spans = appendSpan(spans, oLo, oHi)
+				total += oHi - oLo
+				continue
+			}
+			runLo := int32(-1)
+			for j := oLo; j < oHi; j++ {
+				if instMeets(&insts[j], areas) {
+					if runLo < 0 {
+						runLo = j
+					}
+				} else if runLo >= 0 {
+					spans = appendSpan(spans, runLo, j)
+					total += j - runLo
+					runLo = -1
+				}
+			}
+			if runLo >= 0 {
+				spans = appendSpan(spans, runLo, oHi)
+				total += oHi - runLo
+			}
+		}
+		draws[i] = batchDraw{first: first, count: total - first}
+	}
+	r.scratch.spans = spans
+	return total
+}
+
+// uploadScene uploads the instances and gradient stops of d into the frame
+// slot's host buffers and updates d.set (set 0). When part is non-nil, only
+// instances that may draw into part.Rects are packed and uploaded, and each
+// batch's packed range is placed in r.scratch.draws.
+func (r *Renderer) uploadScene(s *scene.Scene, d *drawState, part *gpu.Part) error {
+	var inst bufRange
+	var err error
+	if part == nil {
+		n := len(d.b.Instances)
+		inst, err = r.uploadSlice(unsafe.Pointer(unsafe.SliceData(d.b.Instances)), n*gpu.InstanceSize)
+		if d == &r.drawState {
+			r.uploadedInstances = n
+		}
+	} else {
+		total := r.planPartialInstances(s, d, part.Rects)
+		if d == &r.drawState {
+			r.uploadedInstances = int(total)
+		}
+		if total == 0 {
+			inst, err = r.uploadSlice(nil, 0)
+		} else {
+			nbytes := int(total) * gpu.InstanceSize
+			var buf uintptr
+			var off uint64
+			var dstBytes []byte
+			buf, off, dstBytes, err = r.upload(nbytes)
+			if err == nil {
+				dst := unsafe.Slice((*gpu.Instance)(unsafe.Pointer(unsafe.SliceData(dstBytes))), int(total))
+				at := 0
+				for _, sp := range r.scratch.spans {
+					at += copy(dst[at:], d.b.Instances[sp.lo:sp.hi])
+				}
+				inst = bufRange{buf, off, uint64(nbytes)}
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	stops, err := r.uploadSlice(unsafe.Pointer(unsafe.SliceData(d.b.Stops)), len(d.b.Stops)*4)
+	if err != nil {
+		return err
+	}
 	if d.set, err = r.descriptorSet(r.d.setLayouts[0]); err != nil {
-		return nil, err
+		return err
 	}
 	var backdrop uintptr
 	if len(d.b.Backdrops) > 0 {
@@ -781,17 +1020,7 @@ func (r *Renderer) build(s *scene.Scene, d *drawState) (*scene.Scene, error) {
 		color = r.color.im.view
 	}
 	r.writeSet(d.set, []uintptr{mask, color, backdrop}, 1, []bufRange{inst, stops}, []uint32{0, 4}, descriptorStorageBuffer)
-	d.pipes = d.pipes[:0]
-	for _, b := range d.b.Batches {
-		var pipe uintptr
-		if b.Count > 0 && !frameScissor(b.Scissor, s).Empty() {
-			if pipe, err = r.batchPipe(b, d.b.Instances); err != nil {
-				return nil, err
-			}
-		}
-		d.pipes = append(d.pipes, pipe)
-	}
-	return s, nil
+	return nil
 }
 
 // uploadSlice copies n bytes at p into the frame slot's host buffers,
@@ -821,7 +1050,7 @@ func frameScissor(sc gpu.Scissor, s *scene.Scene) gpu.Scissor {
 // with, or 0 for none.
 func (r *Renderer) batchPipe(b gpu.Batch, inst []gpu.Instance) (uintptr, error) {
 	if b.Effect != nil {
-		return r.effectPipeline(b.Effect, effectVariantOf(inst[b.Start : b.Start+b.Count]))
+		return r.effectPipeline(b.Effect, effectVariantOf(inst[b.Start:b.Start+b.Count]))
 	}
 	mode := blendOver
 	switch {
@@ -939,11 +1168,20 @@ var noScissor = gpu.Scissor{Left: -1}
 // or, unless part is nil, in its rectangles: what target holds elsewhere
 // is kept.
 func (r *Renderer) drawBuilt(s *scene.Scene, target *vkImage, d *drawState, part *gpu.Part) error {
+	if part != nil && len(part.Rects) == 0 {
+		if d == &r.drawState {
+			r.uploadedInstances = 0
+		}
+		return nil
+	}
+	if err := r.uploadScene(s, d, part); err != nil {
+		return err
+	}
 	vk := &r.d.vk
 	r.barrier(target, layoutColor)
 	r.beginRendering(target, part != nil, s, d)
-	whole := []gpu.Scissor{{Right: int32(s.Width), Bottom: int32(s.Height)}}
-	areas := whole
+	whole := [1]gpu.Scissor{{Right: int32(s.Width), Bottom: int32(s.Height)}}
+	areas := whole[:]
 	if part != nil {
 		areas = part.Rects
 		r.clearAreas(s, areas)
@@ -952,11 +1190,16 @@ func (r *Renderer) drawBuilt(s *scene.Scene, target *vkImage, d *drawState, part
 	for i, b := range d.b.Batches {
 		sc := frameScissor(b.Scissor, s)
 		want := d.pipes[i]
+		first, count := b.Start, b.Count
 		if part != nil {
+			dr := r.scratch.draws[i]
+			if dr.count == 0 {
+				continue
+			}
+			first, count = int(dr.first), int(dr.count)
 			// Where its instances draw (gpu.Builder.BoundBatches).
 			sc = d.b.Within(i, sc)
-		}
-		if b.Count == 0 || sc.Empty() || want == 0 || !meets(sc, areas) {
+		} else if count == 0 || sc.Empty() || want == 0 {
 			continue
 		}
 		if b.Backdrop != 0 {
@@ -1003,7 +1246,7 @@ func (r *Renderer) drawBuilt(s *scene.Scene, target *vkImage, d *drawState, part
 				st.scissor = in
 				r.setScissor(in)
 			}
-			call(vk.cmdDraw, r.cb, 4, uintptr(b.Count), 0, uintptr(b.Start))
+			call(vk.cmdDraw, r.cb, 4, uintptr(count), 0, uintptr(first))
 		}
 	}
 	call(vk.cmdEndRendering, r.cb)
@@ -1259,14 +1502,17 @@ func (r *Renderer) drawFrame(s *scene.Scene, damage []image.Rectangle, known boo
 	}
 	built, err := r.prepare(s)
 	if err == nil {
-		r.b.BoundBatches(r.diff.Bounds())
 		damage = r.pipelineDamage(damage, known)
 		r.damage, r.known = damage, known
 		r.ages.Add(damage, !known)
 		if target.shared && target.layout != layoutUndefined {
 			r.share(target, false)
 		}
-		err = r.drawBuilt(built, target, &r.drawState, r.partOf(s, target))
+		part := r.partOf(s, target)
+		if part != nil {
+			r.b.BoundBatches(r.diff.Bounds())
+		}
+		err = r.drawBuilt(built, target, &r.drawState, part)
 	}
 	if err == nil && after != nil {
 		err = after()
@@ -1401,6 +1647,11 @@ func (r *Renderer) sweep() {
 			delete(r.canvases, key)
 		}
 	}
+	for id, v := range r.videos {
+		if r.frame-v.frame > 240 {
+			r.dropVideo(id, v)
+		}
+	}
 }
 
 // releaseImages frees what the frames use, but the device's: the next
@@ -1418,6 +1669,11 @@ func (r *Renderer) releaseImages() {
 		r.destroyImage(t.im)
 		t.b.Release()
 		delete(r.canvases, key)
+	}
+	for id, v := range r.videos {
+		r.destroyImage(v.luma)
+		r.destroyImage(v.chroma)
+		delete(r.videos, id)
 	}
 	for _, im := range r.blurred {
 		r.destroyImage(im)
@@ -1446,6 +1702,7 @@ func (r *Renderer) releaseImages() {
 	}
 	r.b.Release()
 	r.b.Classes, r.b.Opaque = true, true // Release empties the builder
+	r.scratch.spans, r.scratch.draws = nil, nil
 	r.mem.trim()
 }
 

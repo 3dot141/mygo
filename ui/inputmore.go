@@ -70,10 +70,10 @@ type inputTaker interface {
 // inputOf returns the inputExt of id, made on first use.
 func (e *engine) inputOf(id nodeID) *inputExt {
 	x := e.x(id)
-	in, _ := x.in.(*inputExt)
+	in, _ := x.more.in.(*inputExt)
 	if in == nil {
 		in = &inputExt{}
-		x.in = in
+		x.moreOf().in = in
 	}
 	return in
 }
@@ -81,7 +81,7 @@ func (e *engine) inputOf(id nodeID) *inputExt {
 // inputExtOf returns the inputExt of id, nil for none.
 func (e *engine) inputExtOf(id nodeID) *inputExt {
 	if x := e.ext[id]; x != nil {
-		in, _ := x.in.(*inputExt)
+		in, _ := x.more.in.(*inputExt)
 		return in
 	}
 	return nil
@@ -167,6 +167,8 @@ func (el Element) PassThrough[V BoolValue](v V) Element {
 func (el Element) HitTest(fn func(x, y float32, r Rect) bool) Element {
 	if id := el.node(); id != 0 {
 		el.c.e.inputOf(id).hit = fn
+		el.c.e.hasCustomHit = true
+		el.c.e.hitDirty = true
 	}
 	return el
 }
@@ -224,7 +226,7 @@ func (e *engine) watchPresses(id nodeID) {
 		if ev.Kind != platform.PointerDown || len(e.more().pressers) == 0 {
 			return
 		}
-		at := e.deepHit(Point{float32(ev.X), float32(ev.Y)})
+		at := e.pressHit(Point{float32(ev.X), float32(ev.Y)})
 		var run []func()
 		for _, id := range e.more().pressers {
 			x := e.inputExtOf(id)
@@ -373,7 +375,7 @@ func (e *engine) observeEvent(ev *platform.SurfaceEvent) {
 		in.Kind, in.Canceled = InputPointerUp, true
 		in.Button, in.Clicks, in.Mods = e.pressButton, 1, e.mods
 		p = e.pointer
-		at = e.deepHit(p)
+		at = e.pressHit(p)
 	case platform.PointerDown, platform.PointerUp:
 		in.Kind = InputPointerDown
 		if ev.Kind == platform.PointerUp {
@@ -383,7 +385,7 @@ func (e *engine) observeEvent(ev *platform.SurfaceEvent) {
 		// A press and a release are seen over where the pointer is, as
 		// the elements under it are, not those around the element
 		// pressed.
-		at = e.deepHit(p)
+		at = e.pressHit(p)
 	default:
 		return
 	}
@@ -614,8 +616,10 @@ type overlayShortcut struct {
 // element, an overlay's, which gets the keys the focused element and
 // those around it leave, wherever the focus is: the overlay on top
 // first, so that Escape closes the one on top, and before the window's
-// Shortcuts. It lasts as long as the element. An overlay of one's own
-// closes with it, as Popover and Dialog do:
+// Shortcuts. A button with the focus takes Enter and Space itself, as
+// Cancel in a dialog whose Enter confirms. It lasts as long as the
+// element. An overlay of one's own closes with it, as Popover and Dialog
+// do:
 //
 //	ui.Overlay(func() {
 //		ui.Column().Style(panel).OverlayShortcut(0, ui.KeyEscape, func() { open.Set(false) }).Children(content)

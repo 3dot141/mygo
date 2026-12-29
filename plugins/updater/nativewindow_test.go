@@ -26,6 +26,7 @@ type fakeSession struct {
 	view      frontend.View
 	changed   chan struct{}
 	responses []fakeResponse
+	automatic []bool
 	fits      chan [2]int
 	// onSet tells the window of a view set.
 	onSet func(frontend.View)
@@ -75,6 +76,18 @@ func (s *fakeSession) Respond(prompt int, a frontend.Action, automatic bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.responses = append(s.responses, fakeResponse{prompt, a, automatic})
+}
+
+func (s *fakeSession) SetAutomaticDownloads(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.automatic = append(s.automatic, on)
+}
+
+func (s *fakeSession) automaticChanges() []bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.automatic)
 }
 
 func (s *fakeSession) answers() []fakeResponse {
@@ -179,6 +192,41 @@ func TestAvailable(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	if got := s.answers(); !slices.Equal(got[1:], []fakeResponse{{2, frontend.Later, false}}) {
 		t.Fatalf("responses %v", got)
+	}
+	if got := s.automaticChanges(); !slices.Equal(got, []bool{true}) {
+		t.Fatalf("automatic changes %v, want [true]", got)
+	}
+}
+
+func TestCheckboxSavesOnToggle(t *testing.T) {
+	s := newFakeSession(available(1, "Notes"))
+	_, tt := show(s, frontend.ReleaseWidth, frontend.ReleaseHeight)
+	if err := tt.Click(s.texts.AutomaticDownloads); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click(s.texts.AutomaticDownloads); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.automaticChanges(); !slices.Equal(got, []bool{true, false}) {
+		t.Fatalf("automatic changes %v, want [true false]", got)
+	}
+	// Programmatic view changes reset the checkbox without calling SetAutomaticDownloads.
+	v := available(2, "Notes")
+	v.Checked = true
+	s.set(v)
+	tt.Frame()
+	if got := s.automaticChanges(); !slices.Equal(got, []bool{true, false}) {
+		t.Fatalf("programmatic update called SetAutomaticDownloads: %v", got)
+	}
+	// After answering a prompt, clicking the checkbox does not save again.
+	if err := tt.Click("Remind Me Later"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click(s.texts.AutomaticDownloads); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.automaticChanges(); !slices.Equal(got, []bool{true, false}) {
+		t.Fatalf("toggle after answer called SetAutomaticDownloads: %v", got)
 	}
 }
 
@@ -362,5 +410,59 @@ func TestProgressBudget(t *testing.T) {
 	after := tt.Stats()
 	if after.Made != before.Made || after.Measured != before.Measured {
 		t.Errorf("the progress moving made %d elements and measured %d", after.Made-before.Made, after.Measured-before.Measured)
+	}
+}
+
+// Release notes share one selection scope across headings, list items and code
+// blocks, while list markers stay unselectable.
+func TestSelectAcrossNotes(t *testing.T) {
+	const src = "### Highlights\n\n- First item\n  - Nested item\n- Second item\n\n```\ncode line\n```"
+	s := newFakeSession(available(1, src))
+	_, tt := show(s, frontend.ReleaseWidth, frontend.ReleaseHeight)
+
+	head, ok := tt.Find("Highlights")
+	if !ok {
+		t.Fatalf("missing heading: %q", tt.Texts())
+	}
+	second, ok := tt.Find("Second item")
+	if !ok {
+		t.Fatalf("missing second item: %q", tt.Texts())
+	}
+
+	// Dragging across the heading and list items selects across blocks.
+	from := ui.Point{X: head.X, Y: head.Y + head.H/2}
+	to := ui.Point{X: second.X + second.W - 1, Y: second.Y + second.H/2}
+	tt.Press(from, 0)
+	tt.MoveTo(to)
+	tt.Release(to)
+	if !tt.Command("copy") {
+		t.Fatal("copy command failed after cross-block drag")
+	}
+	dragged := tt.Clipboard()
+	for _, want := range []string{"Highlights", "First item", "Nested item", "Second item"} {
+		if !strings.Contains(dragged, want) {
+			t.Errorf("cross-block drag copy missing %q: %q", want, dragged)
+		}
+	}
+	if strings.Contains(dragged, "•") || strings.Contains(dragged, "◦") {
+		t.Errorf("cross-block drag copy included list markers: %q", dragged)
+	}
+
+	// Select All spans every block in the release notes, including code blocks.
+	tt.ClickAt(from)
+	if !tt.Command("selectAll") {
+		t.Fatal("selectAll command failed on release notes")
+	}
+	if !tt.Command("copy") {
+		t.Fatal("copy command failed after selectAll")
+	}
+	all := tt.Clipboard()
+	for _, want := range []string{"Highlights", "First item", "Nested item", "Second item", "code line"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("selectAll copy missing %q: %q", want, all)
+		}
+	}
+	if strings.Contains(all, "•") || strings.Contains(all, "◦") {
+		t.Errorf("selectAll copy included list markers: %q", all)
 	}
 }

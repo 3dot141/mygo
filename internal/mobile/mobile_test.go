@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"errors"
+	"net/textproto"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -80,6 +81,8 @@ type app struct {
 	files []string
 	// themes counts ThemeChanged.
 	themes atomic.Int32
+	// actions are the notification actions heard, "id action".
+	actions []string
 }
 
 func (a *app) Ready() { close(a.ready) }
@@ -118,6 +121,11 @@ func (a *app) HotkeyPressed(int)                                 {}
 func (a *app) NotificationClicked(string)                        {}
 func (a *app) MediaCommand(platform.MediaCommand, time.Duration) {}
 func (a *app) MemoryWarning()                                    {}
+func (a *app) NotificationAction(id, action string) {
+	a.mu.Lock()
+	a.actions = append(a.actions, id+" "+action)
+	a.mu.Unlock()
+}
 
 // startBackend runs a backend with a fake host, its loop on a goroutine of its
 // own, the main thread, and returns them once the app is ready.
@@ -280,7 +288,8 @@ func TestCallWhileHostWaits(t *testing.T) {
 func TestSchemeRequest(t *testing.T) {
 	b, h := startBackend(t)
 	wh := &winHandler{scheme: func(r *platform.SchemeRequest) {
-		if r.URL != "mygo://localhost/index.html" || r.Header["Accept"][0] != "text/html" {
+		h := textproto.MIMEHeader(r.Header)
+		if r.URL != "mygo://localhost/index.html" || h.Get("Accept") != "text/html" || h.Get("Origin") != "https://mygo.localhost" {
 			t.Errorf("request %s %v", r.URL, r.Header)
 		}
 		r.Responder.Respond(200, map[string][]string{"Content-Type": {"text/html"}})
@@ -295,7 +304,7 @@ func TestSchemeRequest(t *testing.T) {
 			w.Int(7)
 			w.String("GET")
 			w.String("mygo://localhost/index.html")
-			w.Strings([]string{"Accept", "text/html"})
+			w.Strings([]string{"accept", "text/html", "origin", "https://mygo.localhost"})
 			w.Bytes(nil)
 			w.Bool(false)
 		}), true)
@@ -327,6 +336,74 @@ func TestMessageBox(t *testing.T) {
 	if r := wait.For(t, "the answer", got); r != 1 {
 		t.Errorf("Response = %d, want 1", r)
 	}
+}
+
+// The app's badge reaches the host, which sets the icon, and is what Badge
+// reports; text that is not a non-negative count leaves it as it was.
+func TestAppBadge(t *testing.T) {
+	t.Run("sets and clears", func(t *testing.T) {
+		b, h := startBackend(t)
+		var mu sync.Mutex
+		var counts []int
+		h.answer = func(op uint64, r *wire.Reader) []byte {
+			if op == wire.CallSetAppBadge {
+				mu.Lock()
+				counts = append(counts, r.Int())
+				mu.Unlock()
+			}
+			return nil
+		}
+		badge := func(label string) string {
+			got := make(chan string, 1)
+			onMain(b, func() {
+				b.App().SetBadge(label)
+				got <- b.App().Badge()
+			})
+			return wait.For(t, "the badge", got)
+		}
+		if got := badge("3"); got != "3" {
+			t.Errorf("Badge = %q, want 3", got)
+		}
+		if got := badge("new"); got != "3" {
+			t.Errorf("Badge after text = %q, want 3", got)
+		}
+		if got := badge("-1"); got != "3" {
+			t.Errorf("Badge after negative = %q, want 3", got)
+		}
+		if got := badge(""); got != "" {
+			t.Errorf("Badge after clearing = %q, want none", got)
+		}
+		if got := badge("5"); got != "5" {
+			t.Errorf("Badge = %q, want 5", got)
+		}
+		if got := badge("0"); got != "" {
+			t.Errorf("Badge after zero = %q, want none", got)
+		}
+		// Leave a non-zero badge to check the next backend starts clean.
+		if got := badge("7"); got != "7" {
+			t.Errorf("Badge = %q, want 7", got)
+		}
+		wait.Until(t, "the host to receive badge calls", func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(counts) >= 5
+		})
+		mu.Lock()
+		gotCounts := slices.Clone(counts)
+		mu.Unlock()
+		wantCounts := []int{3, 0, 5, 0, 7}
+		if !slices.Equal(gotCounts, wantCounts) {
+			t.Errorf("SetAppBadge counts = %v, want %v", gotCounts, wantCounts)
+		}
+	})
+	t.Run("isolated per backend", func(t *testing.T) {
+		b, _ := startBackend(t)
+		got := make(chan string, 1)
+		onMain(b, func() { got <- b.App().Badge() })
+		if v := wait.For(t, "initial badge", got); v != "" {
+			t.Errorf("initial Badge = %q, want none", v)
+		}
+	})
 }
 
 // A plugin view the host refuses (no view of that type in this app,

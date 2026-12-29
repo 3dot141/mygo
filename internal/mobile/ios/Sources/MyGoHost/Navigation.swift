@@ -79,17 +79,32 @@ class ScreenController: UIViewController, UIScrollViewDelegate {
         if t.contentSize.height < needH || t.contentSize.width != view.bounds.width {
             t.contentSize = CGSize(width: view.bounds.width, height: max(t.contentSize.height, needH))
         }
-        let base = expandedTopInset > 0 ? expandedTopInset : t.adjustedContentInset.top
-        if expandedTopInset == 0 && base > 0 { expandedTopInset = base }
+        if expandedTopInset == 0 { expandedTopInset = t.adjustedContentInset.top }
         titleScrollY = CGFloat(y)
-        let target = -base + CGFloat(y)
+        placeTitle(t)
+    }
+
+    /// placeTitle scrolls the title as far as the page is.
+    private func placeTitle(_ t: UIScrollView) {
+        let target = titleScrollY - expandedTopInset
         if abs(t.contentOffset.y - target) >= 0.25 {
             t.contentOffset = CGPoint(x: 0, y: target)
         }
     }
 
     func scrollViewDidChangeAdjustedContentInset(_ s: UIScrollView) {
-        if window.superview === view { window.reportSize() }
+        guard window.superview === view else { return }
+        // When a turn shrinks a large title, UIKit can adjust the scroll
+        // view after layout and leave the window with the old safe area.
+        // Lay out the siblings again so reportSize sees the new bar.
+        if window.safeAreaInsets.top > s.adjustedContentInset.top {
+            view.setNeedsLayout()
+        }
+        window.reportSize()
+        // As a large title grows or collapses, UIKit moves what is in the
+        // scroll view by as much, though the page stays: after a jump to its
+        // top, the title would lie over the first row.
+        if expandedTopInset > 0 { placeTitle(s) }
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
@@ -106,6 +121,27 @@ class ScreenController: UIViewController, UIScrollViewDelegate {
             }
         }
         if window.superview === view { window.reportSize() }
+    }
+
+    // While no view is the first responder, as native UI's is only to edit
+    // text, UIKit gives a hardware keyboard's keys to the view controller in
+    // front: they are the window's, as shortcuts are.
+
+    private func keys(_ presses: Set<UIPress>, with e: UIPressesEvent?, down: Bool) -> Set<UIPress> {
+        // Not those that come up from the window's views, which have been
+        // there, or from an alert or a sheet over it.
+        guard let s = window as? SurfaceWindow, !s.passing, presentedViewController == nil else { return presses }
+        return s.keys(presses, with: e, down: down)
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with e: UIPressesEvent?) {
+        let rest = keys(presses, with: e, down: true)
+        if !rest.isEmpty { super.pressesBegan(rest, with: e) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with e: UIPressesEvent?) {
+        let rest = keys(presses, with: e, down: false)
+        if !rest.isEmpty { super.pressesEnded(rest, with: e) }
     }
 }
 
@@ -381,7 +417,14 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
     /// hideTabs tells, per screen, that the bar of tabs hides while it shows.
     func setStack(_ w: HostWindow, titles: [String], keys: [String], hideTabs: [Bool], preventPop: [Bool]) {
         let wc = controller(w)
-        guard let nav = wc.navigationController, let at = nav.viewControllers.firstIndex(of: wc) else { return }
+        // The first frame can set the root title before show gives the
+        // window a navigation controller. viewWillAppear needs both.
+        guard let nav = wc.navigationController else {
+            wc.routed = !titles.isEmpty
+            wc.navigationItem.title = titles.first ?? wc.title
+            return
+        }
+        guard let at = nav.viewControllers.firstIndex(of: wc) else { return }
         defer { updatePopGestures(nav) }
         let old = routes[w.id] ?? []
         let base = Array(nav.viewControllers[...at])
@@ -460,10 +503,11 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
         vc.setTitleScroll(y)
     }
 
-    /// cover leaves in vc a snapshot of what the window shows, over it.
+    /// cover leaves in vc a snapshot of what the window shows, over it. A
+    /// window that has yet to show vc's page leaves the one there is.
     private func cover(_ vc: ScreenController, _ w: HostWindow) {
-        uncover(vc)
-        guard w.superview === vc.view, !w.isHidden, let s = w.snapshotView(afterScreenUpdates: false) else { return }
+        guard w.superview === vc.view, !w.isHidden, vc.snapshot == nil,
+              let s = w.snapshotView(afterScreenUpdates: false) else { return }
         s.frame = w.frame
         s.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         vc.add(s)
@@ -631,7 +675,7 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
         let s = Sheet(window: w, nav: nav, detents: list, ids: ids)
         sheets[w.id] = s
         sheetByNav[ObjectIdentifier(nav)] = s
-        presentSheetVC(s, over: parent, animated: animated, tries: 20)
+        presentSheetVC(s, over: parent, animated: animated, tries: 200)
     }
 
     private func presentSheetVC(_ s: Sheet, over parent: HostWindow, animated: Bool, tries: Int) {
@@ -639,7 +683,7 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
         let p = controller(parent)
         var top: UIViewController = p.viewIfLoaded?.window != nil ? p : Host.shared.presenter
         while let next = top.presentedViewController { top = next }
-        if (top.isBeingDismissed || top.isBeingPresented) && tries > 0 {
+        if (Host.shared.presenting || top.isBeingDismissed || top.isBeingPresented) && tries > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 self.presentSheetVC(s, over: parent, animated: animated, tries: tries - 1)
             }

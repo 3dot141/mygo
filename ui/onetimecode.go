@@ -35,6 +35,7 @@ var codeStyle = &lazyStyle{make: func() style.Attr {
 		style.BorderColor(style.Palette.Border),
 		style.Hover(style.BorderColor(style.Palette.BorderStrong)),
 		style.Invalid(style.BorderColor(style.Palette.Danger)),
+		style.Disabled(style.Cursor(style.CursorDefault)),
 	)
 }}
 
@@ -65,9 +66,11 @@ type codeInput struct {
 	was      int
 	whole    bool
 	locale   string
-	// glyphs are the characters laid out in glyphStyle, kept.
+	// glyphs are the characters laid out in glyphStyle, in the text
+	// system's generation glyphGen, kept.
 	glyphs     map[rune]*text.Layout
 	glyphStyle text.Style
+	glyphGen   uint64
 }
 
 // OneTimeCodeInput returns a field of boxes for a one-time code, as a
@@ -106,8 +109,8 @@ func OneTimeCodeInput(value *Signal[string]) *OneTimeCodeElement {
 	ed.traits.Capitalize = CapitalizeNone
 	ed.code = &codeHooks{accept: o.accept, edited: o.edited, box: o.box, index: o.index, measure: o.measure}
 	x := e.x(el.id)
-	x.draw = o.draw
-	x.onTabIn = func(bool) {
+	x.moreOf().draw = o.draw
+	x.moreOf().onTabIn = func(bool) {
 		// At the end, as the code goes on from there.
 		ed.setSelection(ed.n(), ed.n())
 	}
@@ -193,6 +196,14 @@ func (t *OneTimeCodeElement) Masked[V BoolValue](v V) *OneTimeCodeElement {
 	return t
 }
 
+// Autofill sets what the system offers to fill the field with:
+// AutofillOneTimeCode, a code from a message, by default. AutofillNone
+// offers nothing, as for a PIN the user chose, which no message holds.
+func (t *OneTimeCodeElement) Autofill(k AutofillKind) *OneTimeCodeElement {
+	t.code.ed.traits.Autofill = k
+	return t
+}
+
 // OnComplete runs fn with the code as an edit of the user's fills the
 // last box: as typing or a paste fills it, and as a whole code is pasted
 // or filled in again. A value the app sets does not run it.
@@ -215,8 +226,11 @@ func (o *codeInput) resized() {
 }
 
 // named tells what the code is while it is empty, which names it while
-// the app does not.
+// the app does not, and shows it while the app gave no placeholder.
 func (o *codeInput) named() {
+	if o.e.x(o.id).acc.placeholderBy != 0 {
+		return
+	}
 	texts := l10n.In(o.locale)
 	s := texts.CodeDigits(o.n)
 	if o.alnum {
@@ -377,8 +391,8 @@ func (o *codeInput) measure(maxW, maxH float32) (float32, float32) {
 
 // glyph returns the layout of r in the style ts, kept.
 func (o *codeInput) glyph(r rune, ts text.Style) *text.Layout {
-	if ts != o.glyphStyle || o.glyphs == nil {
-		o.glyphs, o.glyphStyle = map[rune]*text.Layout{}, ts
+	if gen := o.e.text.Generation(); ts != o.glyphStyle || gen != o.glyphGen || o.glyphs == nil {
+		o.glyphs, o.glyphStyle, o.glyphGen = map[rune]*text.Layout{}, ts, gen
 	}
 	l := o.glyphs[r]
 	if l == nil {

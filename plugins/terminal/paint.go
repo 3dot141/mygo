@@ -621,25 +621,25 @@ func (v *view) shape(text []rune, variant int, scale float32) []ui.Glyph {
 // keyText is where the text starts in a key of the cache of shaped text.
 const keyText = 5
 
-// drawRow paints row y of the grid in the view's box r: its
+// drawRow paints row y of the grid, or aboveRow, in the view's box r: its
 // backgrounds, the selection, the search's matches, the images and what
 // placeholders show in it, its text, the hovered link's underline and the
 // cursor, when it is in the row.
 func (v *view) drawRow(p *ui.Painter, y int, r ui.Rect) {
-	if y >= len(v.lines) || v.scale == 0 {
+	line := v.lineAt(y)
+	if line == nil || v.scale == 0 {
 		return
 	}
 	v.painted++
 	s := v.scale
 	ox, oy, cw, ch, base := v.grid(r)
-	line := &v.lines[y]
 	ry := oy + float32(y)*ch
 	band := ui.Rect{X: r.X, Y: ry, W: r.W, H: ch}
 	selection := v.theme.Selection
 	if selection.A == 0 {
 		selection = color(v.colors.Foreground).Alpha(0.3)
 	}
-	v.drawImages(p, belowBackground, ox, oy, y, band)
+	v.drawImages(p, belowBackground, ox, oy, y, line, band)
 	for _, b := range line.bgs {
 		p.Fill(ui.Rect{X: ox + float32(b.x0)*cw, Y: ry, W: float32(b.x1-b.x0) * cw, H: ch}, b.c, 0)
 	}
@@ -658,7 +658,7 @@ func (v *view) drawRow(p *ui.Painter, y int, r ui.Rect) {
 			spans = append(spans, m)
 		}
 	}
-	v.drawImages(p, belowText, ox, oy, y, band)
+	v.drawImages(p, belowText, ox, oy, y, line, band)
 	cur, curColor, curText, block := v.cursorRect(ox, oy, cw, ch)
 	// A CursorPainter paints the cursor in the root and the overlay.
 	curHere := v.cursor.Y == y && cur.W > 0 && v.painter == nil
@@ -693,10 +693,11 @@ func (v *view) drawRow(p *ui.Painter, y int, r ui.Rect) {
 		p.Clip(ui.Rect{X: a, Y: r.Y, W: b - a, H: r.H}, 0, func() { text(v.theme.SelectionText) })
 		p.Clip(ui.Rect{X: b, Y: r.Y, W: r.X + r.W - b, H: r.H}, 0, func() { text(style.Color{}) })
 	}
-	v.drawImages(p, aboveText, ox, oy, y, band)
-	if h := v.hover; h.on() && y >= h.row && y <= h.last {
-		a, b := h.cells(y, v.cols)
-		v.drawDeco(p, deco{a, b, vt.UnderlineSingle, v.linkColor(line, a, b)}, ox, ry, cw, ch, base)
+	v.drawImages(p, aboveText, ox, oy, y, line, band)
+	for _, h := range v.hoverSpans {
+		if h.Row == y {
+			v.drawDeco(p, deco{h.Col0, h.Col1, vt.UnderlineSingle, v.linkColor(line, h.Col0, h.Col1)}, ox, ry, cw, ch, base)
+		}
 	}
 	if !curHere {
 		return
@@ -778,8 +779,12 @@ func (v *view) extendPadding(p *ui.Painter, r ui.Rect, ox, oy, cw, ch float32) {
 		}
 		return x0, x1
 	}
-	for y := range v.lines {
-		line := &v.lines[y]
+	top := 0
+	if v.lineAt(aboveRow) != nil {
+		top = aboveRow
+	}
+	for y := top; y < len(v.lines); y++ {
+		line := v.lineAt(y)
 		if !extends(line) || len(line.bgs) == 0 {
 			continue
 		}
@@ -803,7 +808,7 @@ func (v *view) extendPadding(p *ui.Painter, r ui.Rect, ox, oy, cw, ch float32) {
 			p.Fill(ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}, b.c, 0)
 		}
 	}
-	vertical(&v.lines[0], r.Y, oy)
+	vertical(v.lineAt(top), r.Y, oy+float32(top)*ch)
 	vertical(&v.lines[len(v.lines)-1], oy+float32(len(v.lines))*ch, r.Y+r.H)
 }
 
@@ -903,7 +908,20 @@ func (v *view) cursorColors() (c, text style.Color) {
 // wideAt reports whether the cell at column x of row y holds a wide
 // character.
 func (v *view) wideAt(y, x int) bool {
-	return y < len(v.lines) && slices.Contains(v.lines[y].wide, int16(x))
+	line := v.lineAt(y)
+	return line != nil && slices.Contains(line.wide, int16(x))
+}
+
+// lineAt returns row y of the grid, or aboveRow while it shows; nil for
+// others.
+func (v *view) lineAt(y int) *rowCache {
+	switch {
+	case y >= 0 && y < len(v.lines):
+		return &v.lines[y]
+	case y == aboveRow && v.aboveOK && v.pull > 0:
+		return &v.above
+	}
+	return nil
 }
 
 // drawDeco draws an underline, a strikethrough or an overline.
@@ -960,15 +978,19 @@ func (v *view) drawPreedit(p *ui.Painter, ox, oy, cw, ch, base float32) {
 
 // drawScrollbar shows where the viewport is in the scrollback, as a
 // scroll container's bar does (ui.Scrollbar), while the pointer is over
-// the terminal or drags the thumb; in the terminal's text color, as its
-// colors are its own.
+// the terminal or drags the thumb, or always where the desktop keeps
+// scroll bars showing (ui.Preferences); in the terminal's text color, as
+// its colors are its own.
 func (v *view) drawScrollbar(p *ui.Painter, r ui.Rect) {
 	v.barStyle = ui.ScrollbarStyle{}.Resolve(p.Theme())
-	if !v.inView && !v.barHeld {
+	if !v.inView && !v.barHeld && !p.Preferences().AlwaysShowScrollbars {
 		return
 	}
 	b := bar(v.scrollbar, r)
 	b.Style = v.barStyle
+	if ch := float32(v.cellH) / v.scale; ch > 0 {
+		b.Offset = max(b.Offset-v.pull/ch, 0) // the thumb moves by pixels too
+	}
 	p.Scrollbar(b, ui.ScrollbarState{Hovered: v.barHover, Dragging: v.barHeld, Color: color(v.colors.Foreground)})
 }
 
@@ -1029,4 +1051,64 @@ func (c *lru) front(e *lruEntry) {
 	e.prev, e.next = &c.head, c.head.next
 	c.head.next.prev = e
 	c.head.next = e
+}
+
+// aboveRow is the row above the viewport, counted as the grid's rows are.
+const aboveRow = -1
+
+// beginAbove copies the row above the viewport, and reads its search
+// matches into v.aboveMatches, while the content is pulled down to show
+// part of it: the viewport goes a row up for that and back. It returns nil
+// without such a row. t.mu is held; endAbove finishes without it. The
+// render state is a new one each time, which is cheap: one kept would miss
+// what the view's took from the terminal first, as a new selection.
+func (v *view) beginAbove(term *vt.Terminal) *vt.RenderState {
+	v.aboveMatches = v.aboveMatches[:0]
+	if v.pull <= 0 || term.AltScreen() || term.Scrollbar().Offset == 0 {
+		return nil
+	}
+	rs, err := vt.NewRenderState()
+	if err != nil {
+		return nil
+	}
+	bottom := term.AtBottom()
+	term.ScrollBy(-1)
+	err = rs.BeginUpdate(term)
+	cols, _ := term.Size()
+	v.aboveMatches, v.matchBuf = v.t.viewportMatches(v.aboveMatches, v.matchBuf, cols, 1)
+	for i := range v.aboveMatches {
+		v.aboveMatches[i].y = aboveRow
+	}
+	if bottom {
+		term.ScrollToBottom() // following the output again
+	} else {
+		term.ScrollBy(1)
+	}
+	if err != nil {
+		rs.Free()
+		return nil
+	}
+	return rs
+}
+
+// endAbove makes the row above the viewport from what beginAbove returned,
+// which it frees, and reports whether there is one, and whether it changed.
+func (v *view) endAbove(rs *vt.RenderState, cols int) (ok, changed bool) {
+	if rs == nil {
+		return false, false
+	}
+	defer rs.Free()
+	rs.EndUpdate()
+	rs.Rows()
+	if !rs.NextRow() {
+		return false, false
+	}
+	cells := rs.RowCells()
+	v.key = v.rowKey(v.key[:0], rs, cells, cols)
+	if v.above.ok && bytes.Equal(v.key, v.above.key) {
+		return true, false
+	}
+	v.buildRow(&v.above, rs, cells, cols)
+	v.above.key = append(v.above.key[:0], v.key...)
+	return true, true
 }

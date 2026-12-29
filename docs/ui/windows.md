@@ -48,7 +48,7 @@ ui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
 ```
 
 `b.Bottom` is where the controls end from the top edge: the bottom of the
-traffic lights on macOS (which `TrafficLightPosition` moves), and
+traffic lights on macOS (which `TitleBarHeight` centers and `TrafficLightPosition` moves), and
 `b.Height` on Linux and Windows. A sidebar running to the top edge starts
 its content below `b.Bottom`:
 
@@ -163,7 +163,8 @@ not be permitted in Mac App Store builds.
 the one taking the keyboard. Native UI draws an inactive window as the
 system does: the theme's accent, its hover and pressed shades, and the
 selection turn to `Theme.InactiveAccent`, gray, so a selected row of a
-window behind others shows gray. Read the signal for a look of your own:
+window behind others shows gray, and focus rings and carets go. Read the
+signal for a look of your own:
 
 ```go
 active := c.WindowActive()

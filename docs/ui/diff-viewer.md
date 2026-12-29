@@ -47,6 +47,25 @@ lines are compared with their final newlines, marking a missing final newline
 with `"No newline at end of file"`. An `Editable` diff keeps the trailing
 empty line after the final newline so typing can append lines.
 
+## Comparing whitespace
+
+Set `IgnoreWhitespace: true` to review a re-indented block with only its
+other changes marked. It ignores ASCII whitespace within each line when
+matching lines, so whitespace-only edits are treated as unchanged in the
+view, `Hunks()`, and `Stats()`. The view still displays the original text
+of each side wherever those lines are visible, and the highlights within
+changed lines leave out whitespace around the words changed. Added or
+removed lines and the read-only viewer's missing-final-newline marker are
+still compared.
+
+Whitespace can change program behavior in indentation-sensitive languages or
+inside strings. Keep the default exact comparison available to reviewers.
+To switch a mounted view, set `diff.IgnoreWhitespace` and call `diff.Refresh()`.
+Revert and Keep copy the original lines of the displayed hunk, including
+their whitespace. A partial `SetPatch` view follows its supplied changes.
+With complete files from `SetPatchFiles`, switching the option compares the
+buffers again.
+
 ## Layout
 
 - `Layout`: `editor.DiffSplit` (old left, new right, scrolling together) or
@@ -77,26 +96,51 @@ empty line after the final newline so typing can append lines.
 - `ContextLines`: unchanged lines kept around changes (3 when 0; negative for
   none). Collapsed runs show separators expanding `ExpansionLines` (100 when
   0) per click, or all with Shift. `ExpandUnchanged`, `ExpandAll()`, and
-  `CollapseAll()` control collapsing.
+  `CollapseAll()` control collapsing, and `Expanded()` reports whether lines
+  are shown that `CollapseAll()` would collapse. Expanding keeps
+  the first line in view where it is: lines expanded above it, as those
+  before the first change, come in above the view.
 - `Wrap` wraps long lines while keeping paired rows aligned; `FitContent`
   sizes the viewer to all its lines for embedding inside a scroll view.
 - `ScrollPastEnd`, `KeepScrollbars`, `NoScrollbars`, `Font`, `LineHeight`,
   `TabSize`, `BracketColors`, `Theme`, `Bindings`, and `MultiCursorModifier`
   match [Code editor](code-editor.md#options).
+- The vertical scroll bar marks changes from both sides using the theme's
+  `Added`, `Deleted`, and `Modified` colors; click or drag its track to
+  navigate. Use `ScrollMarks` to add app marks, such as review comments, on
+  either side (calling `diff.Refresh()` after updating). Each
+  `editor.DiffScrollMark` colors a zero-based, end-exclusive range `[Start, End)`
+  and follows collapsed context, wrapping, and unified deletions. Use indices
+  in the side's current buffer (which for `SetPatch` contains the lines of
+  the patch), and update the ranges when editing moves them:
+
+  ```go
+  diff.ScrollMarks = []editor.DiffScrollMark{
+  	{Side: editor.DiffOld, Start: 12, End: 13, Color: commentColor},
+  }
+  diff.Refresh()
+  ```
+
+  With `FitContent`, the surrounding container handles scrolling, so the diff
+  has no vertical track for marks.
 
 ## Editing and review
 
 With `Editable: true`, the new side edits like a code editor while the diff
-updates on every keystroke. Cmd+F8 / Shift+Cmd+F8 (Alt+F5 / Shift+Alt+F5 off
-macOS) jump between changes, as does `GoToHunk`.
+updates on every keystroke. `EditableOriginal: true` makes the old side of a
+split view editable too, for a tool that compares two texts the user types in;
+a unified view keeps the old lines read-only. Cmd+F8 / Shift+Cmd+F8 (Alt+F5 /
+Shift+Alt+F5 off macOS) jump between changes, as does `GoToHunk`.
 
 - `HunkActions: true` shows Revert and Keep buttons on the hovered or active
   hunk (`Revert(i)` restores old lines in `New`; `Accept(i)` copies new lines
-  into `Old`).
+  into `Old`). They are at the end of its first line, or of the nearest row
+  that ends before them when that one is too long.
 - `LineSelection: true` lets clicking, Shift-clicking, or dragging line
   numbers select a `DiffLineRange`, reported by `OnLineSelection` and
   readable/settable via `SelectedLines`, `SetSelectedLines`, and
-  `DraggingLines`. Clicking the one line selected clears the selection,
+  `DraggingLines`. A finger drags the numbers too, and scrolls the diff from
+  elsewhere. Clicking the one line selected clears the selection,
   which `OnLineSelection` reports with the zero range (`SelectedLines`
   then returns false); `SetSelectedLines` reports nothing.
 - `SetExtraSelectedLines` paints further line ranges as selected, beside
@@ -110,6 +154,21 @@ macOS) jump between changes, as does `GoToHunk`.
   conflict marker. They take no room of their own and follow the line as
   the sides scroll, edit and rewrap; a line in a collapsed run has none.
   A unified view shows the old side's on its rows too.
+- `Flagged` marks lines of a side (`DiffFlag`: `Side`, `First`, `Last`) in
+  the warning color, with a `!` sign in `DiffClassic`, as the lines of a
+  merge conflict. A unified view marks the old side's on its rows too.
+- `GutterMarks` mark lines of a side in its gutter (`DiffGutterMark`: `Side`
+  and a `GutterMark`: `Line`, `Color`, `Icon`, `Tooltip`), as a `State`'s
+  do: an icon by the line number, its tooltip shown while the pointer rests
+  on it, as a linter's or a scanner's finding on an added line. Lines are
+  numbered as `Flagged`'s. Both sides of a split view keep as wide an icon
+  column, so that they wrap alike; a unified view shows the old side's on
+  its rows too, a deleted line's in its block.
+- `NoCaretFind` opens the find bar without the word at the caret: only a
+  selection seeds its query. `BarOpen()` reports whether a find or go-to-line
+  bar shows over the view.
+- `editor.DiffView(diff).ContextMenu(build)` replaces the editor's context menu
+  on both sides.
 - `OnGutterButton` shows a `+` button on the hovered line's gutter and calls
   the callback with its `DiffLineRange`.
 - `Annotations` and `RenderAnnotation` reserve room under lines for review
@@ -254,8 +313,8 @@ diff.RenderHunkActions = func(bar ui.Element, a *editor.DiffHunkActions) {
 ## Patches
 
 `editor.ParsePatch` parses unified diffs (`git diff`, `diff -u`), including
-renames, modes, and new/deleted files; `FilePatch.Apply` applies a patch to a
-file's text. `SetPatch` displays a patch's hunks without full files, and
+copies, renames, modes, and new/deleted files. `FilePatch.Apply` applies a
+patch to a file's text. `SetPatch` displays a patch's hunks without full files, and
 `SetPatchFiles(f, old, new)` displays full files aligned to the patch's exact
 hunks (returning an error if binary or mismatched):
 
@@ -283,6 +342,10 @@ if err := os.WriteFile("notes.patch", []byte(p.Format()), 0o644); err != nil {
 }
 ```
 
+When the two file names are nonempty and differ, `Format` writes a rename by
+default. Set `p.Copy = true` to keep the source file. `ParsePatch` sets this
+flag automatically for Git copies.
+
 ## Accessibility
 
 Assistive technology sees each side as a text field (`"Old text"` and
@@ -293,9 +356,9 @@ lines `ui.RoleText`. Separators and hunk action buttons are labeled in the
 window's language:
 
 ```go
-for _, a := range tt.Access().Nodes {
+for _, a := range tt.AccessAll() {
 	if a.Role == ui.RoleInsertion {
-		fmt.Println("added:", a.Description, a.Label)
+		fmt.Println("added:", a.Description, a.Name)
 	}
 }
 ```

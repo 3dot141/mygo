@@ -1,10 +1,6 @@
 package editor
 
-import (
-	"slices"
-
-	"github.com/egoist/mygo/internal/diff"
-)
+import "github.com/egoist/mygo/internal/diff"
 
 // gitDiff marks an editor's changes against its DiffBase in the
 // gutter, as Zed marks a file's changes against Git: a bar for lines
@@ -26,7 +22,7 @@ func (ed *editor) syncGitDiff() {
 	if ed.gitDiff == nil {
 		ed.gitDiff = &gitDiff{}
 	}
-	ed.gitDiff.d.set(base, ed.buf(), false)
+	ed.gitDiff.d.set(base, ed.buf(), false, false)
 	ed.gitDiff.d.update()
 }
 
@@ -43,7 +39,8 @@ func (ed *editor) diffModel() (*diffModel, bool) {
 }
 
 // status returns how the gutter marks line against the DiffBase:
-// 1 added, 2 modified, 3 deleted above it, 0 nothing.
+// 1 added, 2 modified, 3 deleted above it, 4 deleted below it (after
+// the last line), 5 deleted both above and below it, 0 nothing.
 func (g *gitDiff) status(line int) int {
 	i := g.d.hunkAtNew(line)
 	if i < 0 {
@@ -51,7 +48,12 @@ func (g *gitDiff) status(line int) int {
 	}
 	h := g.d.hunks[i]
 	switch {
+	case h.B0 == h.B1 && h.B0 > line:
+		return 4
 	case h.B0 == h.B1:
+		if g.d.pastEnd() >= 0 && line == g.d.newText.LineCount()-1 {
+			return 5
+		}
 		return 3
 	case h.A0 == h.A1:
 		return 1
@@ -104,18 +106,12 @@ func (ed *editor) gotoHunk(dir int) bool {
 
 // revertHunks puts back the old lines of the hunks the selections touch.
 func (ed *editor) revertHunks() bool {
+	defer ed.naming("revert")()
 	d, old := ed.diffModel()
 	if d == nil || old || ed.o.readOnly {
 		return false
 	}
-	var idx []int
-	for _, sp := range ed.selLines() {
-		for _, i := range d.hunksTouching(sp.from, sp.to) {
-			if !slices.Contains(idx, i) {
-				idx = append(idx, i)
-			}
-		}
-	}
+	idx := d.revertHunkIndices(ed.selLines())
 	if len(idx) == 0 {
 		return false
 	}
@@ -124,4 +120,29 @@ func (ed *editor) revertHunks() bool {
 		edits = append(edits, d.hunkEdit(d.hunks[i], d.oldText, d.newText))
 	}
 	return ed.apply(edits, editOther, nil)
+}
+
+// revertHunkIndices collects ordered hunks across the merged selection spans.
+func (d *diffModel) revertHunkIndices(spans []lineSpan) []int {
+	if len(d.hunks) <= 1 {
+		if len(d.hunks) == 0 {
+			return nil
+		}
+		h := d.hunks[0]
+		for _, sp := range spans {
+			if h.B0 <= sp.to && (h.B1 > sp.from || h.B0 == h.B1 && h.B0 >= sp.from) ||
+				d.pastEnd() == 0 && sp.to >= d.newText.LineCount()-1 {
+				return []int{0}
+			}
+		}
+		return nil
+	}
+	if len(spans) == 1 {
+		return d.hunksTouching(spans[0].from, spans[0].to)
+	}
+	var idx []int
+	for _, sp := range spans {
+		idx = d.appendHunksTouching(idx, sp.from, sp.to)
+	}
+	return idx
 }

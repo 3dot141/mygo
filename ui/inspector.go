@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/gridlayout"
@@ -204,8 +205,8 @@ type inspector struct {
 }
 
 // attachInspector gives a window whose developer tools are on its
-// inspector, and reports signals read outside bindings and written in
-// owned scopes.
+// inspector, and reports signals read outside bindings, written in owned
+// scopes and used off the main thread.
 func attachInspector(h *windowHost) {
 	if !h.conn.DevTools {
 		return
@@ -226,6 +227,11 @@ func attachInspector(h *windowHost) {
 	}
 	if reactive.DisposedDepended == nil {
 		reactive.DisposedDepended = inspectDisposedDepended
+	}
+	if reactive.UsedOffMain == nil && runtime.GOOS != "js" {
+		// Not in browsers, whose one thread runs a goroutine only while
+		// the main one waits, never in the middle of the graph's work.
+		reactive.UsedOffMain = inspectOffMain
 	}
 	if reportStatic == nil {
 		reportStatic = inspectStatic
@@ -723,7 +729,7 @@ func (in *inspector) flowKids(id nodeID) int {
 func (in *inspector) attrs(id nodeID) string {
 	e := in.e
 	var b strings.Builder
-	if k := e.nodeKey(id); k != nil {
+	if k := e.namedKey(id); k != nil {
 		fmt.Fprintf(&b, " key=%q", fmt.Sprint(k))
 	}
 	if x := e.ext[id]; x != nil {
@@ -900,13 +906,17 @@ func (in *inspector) styled(id nodeID, s uint32) uint32 {
 
 // keepStyles keeps the styles the edits hold: those under them, and
 // those they made.
-func (in *inspector) keepStyles(keep func(uint32)) {
+func (in *inspector) keepStyles(t *styleTable) {
 	for _, ed := range in.edits {
-		keep(ed.orig)
-		keep(ed.made)
-		keep(ed.madeOf)
+		t.keep(&ed.orig)
+		t.keep(&ed.made)
+		t.keep(&ed.madeOf)
 	}
 }
+
+// keepsStyles reports whether the inspector keeps ids of styles: those
+// of its edits.
+func (in *inspector) keepsStyles() bool { return len(in.edits) != 0 }
 
 // setEdits sets the changes of the Styles tab to id's style, and applies
 // them.
@@ -1035,6 +1045,24 @@ func inspectUntracked() {
 	u.seen[at]++
 }
 
+// inspStrayPlaces are the places that placed a scroll container's child
+// from outside it, each logged once.
+var inspStrayPlaces map[string]bool
+
+// inspectStrayPlace logs, once for each place, an Element.Place of a
+// scroll container's child by a Placer outside the container.
+func inspectStrayPlace() {
+	at := untrackedAt()
+	if at == "" || inspStrayPlaces[at] {
+		return
+	}
+	if inspStrayPlaces == nil {
+		inspStrayPlaces = map[string]bool{}
+	}
+	inspStrayPlaces[at] = true
+	log.Printf("mygo: %s places the child of a scroll container from a Placer outside it: the container does not scroll over it, and lays it out again as its style says (place the scroll container, and give its child a Placer of its own)", at)
+}
+
 // inspOwnedWrites are the places that wrote signals in owned scopes, in
 // windows: each once, in order, with how many times.
 var inspOwnedWrites struct {
@@ -1077,6 +1105,57 @@ func inspectOwnedWrite() {
 		log.Printf("mygo: %s writes a signal while a component's body, a memo or an effect runs, which should only read (write it in an event handler or a Watch's apply, or derive the value with NewMemo)", at)
 	}
 	u.seen[at]++
+}
+
+// inspOffMain are the places that used signals on goroutines of their own,
+// once windows showed: each once, in order. Those goroutines add to it.
+var inspOffMain struct {
+	sync.Mutex
+	seen  map[inspOffMainUse]bool
+	order []inspOffMainUse
+}
+
+type inspOffMainUse struct {
+	at    string
+	write bool
+}
+
+func (u inspOffMainUse) String() string {
+	if u.write {
+		return "A signal is written on a goroutine at " + u.at + ": signals belong to the main thread, and the app may panic later, anywhere in MyGo."
+	}
+	return "A signal is read on a goroutine at " + u.at + ": signals belong to the main thread, and the app may panic later, anywhere in MyGo."
+}
+
+// inspectOffMain reports whether a signal is used on another goroutine
+// than the main one, and notes, and logs once, where.
+func inspectOffMain(write bool) bool {
+	h := windowsMain.Load()
+	if h == nil || h.isMain() {
+		return false
+	}
+	at := untrackedAt()
+	if at == "" {
+		return true
+	}
+	x := inspOffMainUse{at, write}
+	u := &inspOffMain
+	u.Lock()
+	defer u.Unlock()
+	if u.seen[x] {
+		return true
+	}
+	if u.seen == nil {
+		u.seen = map[inspOffMainUse]bool{}
+	}
+	u.seen[x] = true
+	u.order = append(u.order, x)
+	if write {
+		log.Printf("mygo: %s writes a signal on a goroutine: signals belong to the main thread, and the app may panic later, anywhere in MyGo (write it in Context.Post, or in Window.Update outside a view)", at)
+	} else {
+		log.Printf("mygo: %s reads a signal on a goroutine: signals belong to the main thread, and the app may panic later, anywhere in MyGo (read it before the goroutine starts, or in Context.Post)", at)
+	}
+	return true
 }
 
 // inspStatic are the places that made a Watch or Effect reading no
@@ -1162,6 +1241,11 @@ func (in *inspector) listIssues() []string {
 			out = append(out, s)
 		}
 	}
+	inspOffMain.Lock()
+	for _, u := range inspOffMain.order {
+		out = append(out, u.String())
+	}
+	inspOffMain.Unlock()
 	for _, at := range inspStatic.order {
 		if s := "A Watch or Effect made at " + at + " read no signal in its first run: it depends on nothing, so it never runs again."; !slices.Contains(out, s) {
 			out = append(out, s)

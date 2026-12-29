@@ -93,8 +93,9 @@ func (el Element) NativeMenu(spec NativeMenuSpec) Element {
 	nm.byID[anchorID] = ne
 	nm.dirty = true
 	x := e.x(id)
-	prevGone := x.gone
-	x.gone = func() {
+	m := x.moreOf()
+	prevGone := m.gone
+	m.gone = func() {
 		if prevGone != nil {
 			prevGone()
 		}

@@ -70,7 +70,11 @@ ui.Column().Style(cardStyle).Focusable().OnPointer(func(ev ui.PointerEvent) {
   itself (a slider, a `Draggable`, a base), it runs before the widget's
   own handler, which still runs, as Base UI merges an app's handlers with
   its components': a slider given an `OnPointer` still drags. Of two
-  `OnPointer` on one element, the last given runs first.
+  `OnPointer` on one element, the last given runs first. On a touch
+  screen, a finger that goes on to swipe along an axis the element does
+  not claim (see [Touchscreens](#touchscreens)) scrolls what scrolls
+  around it, whatever the element's shape; with nothing scrolling around
+  it, the drag is the element's, as a mouse's is.
 - **`OnPointerMove(func(x, y float32))`** runs as the unpressed pointer
   moves over the element or its children (and again if modifier keys
   change while resting), with `(x, y)` in the element's box.
@@ -119,6 +123,23 @@ ui.Box().Style(s.Width(120), s.Height(120)).
 	HitTest(func(x, y float32, r ui.Rect) bool { return ring(r).Contains(x, y) }).
 	OnClick(choose)
 ```
+
+`s.HitSlop(v)` goes the other way: the element takes the pointer past its
+box too, as far as `v` says in DIPs, so that a small control, as an icon in
+a dense toolbar, is easy to hit while it lays out and paints at its size.
+It takes one to four values as `s.Padding` does, and `s.HitSlopX`,
+`s.HitSlopTop`, `s.HitSlopStart` and the rest set its sides:
+
+```go
+ui.ButtonBase().Label("Close").Style(s.Size(18), s.HitSlop(6)).OnClick(dismiss).
+	Children(func() { ui.Icon(xmark) })
+```
+
+Hover, the cursor, presses, the release that clicks and long presses all
+follow the larger box. A neighbour still takes the pointer in its own box,
+and between two slops the nearer element takes it; over a clickable row the
+element is in, the slop is the element's. An ancestor that clips
+(`s.Overflow`) cuts it, and with `HitTest`, `fn` decides in the slop as well.
 
 ```go
 var last ui.Point
@@ -185,6 +206,15 @@ scrolls enclosing scroll containers just enough to reveal the element.
   what is inside it, is pressed: a field's toolbar whose buttons act on
   its text, the completions of an editor. Only the primary button moves
   the focus; a press of another leaves it.
+- A finger moves the focus out of a text input as it lifts in a tap, not
+  as it goes down, as a phone's browser does after touchend and before
+  click: the software keyboard hides as the finger lifts, never under it,
+  and what the input does as it loses the focus, as committing what an
+  input method composed, runs before what the tap clicks, as a mouse's
+  click has it. A finger that pans or that the system takes leaves the
+  focus in the input. To keep the keyboard up as a button is tapped, as a
+  chat's Send, give the button `KeepFocus`.
+- `c.Blur()` clears keyboard focus and dismisses the software keyboard.
 - `c.FocusTakesText()` reports whether the focused element takes typed
   text (a text field, an editor not read only). Shortcuts already leave
   it the keys that type; it guards an `OnKey` taking letters, as a list's
@@ -278,6 +308,9 @@ ui.Shortcut(ui.Cmd, ui.KeyS, save)
   in browsers on a Mac, where Option types.
 - Modal overlays (`ui.Dialog`, `ui.AlertDialog`) hold shortcuts registered
   outside them while open.
+- Shortcuts inside an element wait while it ignores input (`IgnoreInput`)
+  and is hidden from screen readers (`AccessHidden`), for example while
+  an overlay fades out. Either setting alone leaves its shortcuts active.
 - `ui.ShortcutText(mods, key)` formats a shortcut as the platform's menus
   do (`⌘K`, `⇧⌘Z` on macOS; `Ctrl+K`, `Ctrl+Shift+Z` elsewhere).
 - `c.ShortcutRepeated()`, in a shortcut's handler, reports whether the key
@@ -348,7 +381,7 @@ For custom scrollable or zoomable views (such as a chart or terminal):
 
 - `Element.OnScroll(func(ui.ScrollEvent) bool)` runs before enclosing
   scroll containers. `ScrollEvent` has `X`, `Y`, `DX`, `DY`, `Precise`
-  (true for touchpads, false for mouse wheel notches), `Momentum`, `Phase`,
+  (true for touchpads and fingers, false for mouse wheel notches), `Momentum`, `Phase`,
   `Mods`, and `Distance() (dx, dy float32)` (scaling non-precise notches
   by 40 DIPs). Return `false` to let enclosing scroll containers scroll.
   `Phase` follows the fingers on a touchpad (see below).
@@ -375,12 +408,27 @@ On touchscreens (Windows, Linux, browsers, iOS and Android):
   `Pressure` and contact `Width`/`Height` (where reported).
 - `Element.OnLongPress(func())` runs when a finger holds still on the
   element.
-- `Element.DragAxis(s.Horizontal | s.Vertical)` lets an `OnPointer`
-  element claim touch drags along one axis without blocking an enclosing
-  scroll container along the other.
+- `Element.DragAxis(axes...)` lets an `OnPointer` element claim touch
+  drags along `s.Horizontal`, `s.Vertical`, or both (calling it with no
+  axis or with both claims both, as an XY pad or a dedicated scrubber
+  does). An element with `OnPointer` that does not call `DragAxis` (or
+  `DragWhere`) yields both axes to what scrolls around it, whatever its
+  shape; drags starting outside the control still scroll it. A mouse
+  drags it too from an element inside it that takes clicks, which then
+  hears none.
+- `Element.DragWhere(func(x, y float32) bool)` says where in an `OnPointer`
+  element a finger drags it: landing at a point of its box, as
+  `PointerEvent`'s `X` and `Y`, where the function returns `true`, the
+  finger is the element's at once, whichever way it goes. Elsewhere it
+  scrolls what is there, the element itself with `OnScroll` or what is
+  around it, but along the axes `DragAxis` claims. A widget that draws all
+  of itself lets a finger scroll its content so, and still drag the thumb
+  of its scroll bar. A mouse drags all of the element.
 - `Element.PullToRefresh(refreshing, fn)` adds pull-to-refresh to a scroll
   container, calling `fn` when pulled past the threshold while
   `refreshing` (`*ui.Signal[bool]`) tracks completion.
+- `Element.KeyboardDismiss()` clears focus and dismisses the software
+  keyboard when a finger begins panning inside the element.
 
 ## Dropped files
 
@@ -418,6 +466,37 @@ ui.Box().
 		}
 	}).
 	OnFileDrop(func(files []string) { insert(files, insertAt.Peek()) })
+```
+
+`Element.OnFileDragHover(func(over bool))` passively observes a native drag
+that advertises files without accepting it, negotiating copy or move, or
+reading file data. The topmost element under the drag and its ancestors
+receive `true` while hovered and `false` when the drag leaves, the element
+is disabled or covered, or after a drop is delivered; hover also follows
+layout, clipping, disabled and content zoom changes under a stationary
+pointer. Drop acceptance, copy or move negotiation and file reads stay
+with `OnFileDrop` or `OnDataDrop`.
+
+A collapsed sidebar can observe one container covering both its edge and
+its expanded drawer; hover holds while the drop is delivered so the
+revealed drop target receives the files before the drawer closes:
+
+```go
+open := ui.NewSignal(false)
+ui.Column().
+	Style(s.Height(160), s.Dynamic(func() s.Attr {
+		if open.Get() {
+			return s.Width(260)
+		}
+		return s.Width(12)
+	})).
+	OnFileDragHover(open.Set).
+	Children(func() {
+		ui.Show(open, func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).
+				OnFileDrop(func(files []string) { loadFiles(files) })
+		})
+	})
 ```
 
 For dragging Go values or typed `transfer.Data` within or between windows

@@ -4,12 +4,15 @@ package ui
 
 import (
 	"fmt"
+	"maps"
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/surface"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/style"
 )
 
 // automationFixture is a view with what plugins/automation drives: a
@@ -36,7 +39,7 @@ func automationFixture() (view func(), count *Signal[int], name *Signal[string],
 func TestAutomationKeys(t *testing.T) {
 	view, _, _, _, _ := automationFixture()
 	tt := NewTester(view, 400, 300)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	keys := tt.e.automationKeys(tree)
 	byKey := map[any]string{}
 	for _, n := range tree.Nodes {
@@ -51,13 +54,79 @@ func TestAutomationKeys(t *testing.T) {
 	}
 }
 
+// TestAutomationKeysVirtualList: rows of a virtual List expose their keys
+// through automationKeys without populating engine.keys, while explicit
+// Element.Key overrides on a row still win.
+func TestAutomationKeysVirtualList(t *testing.T) {
+	items := NewSignalFunc([]string{"alpha", "beta"}, nil)
+	tt := NewTester(func() {
+		List(items, func(s string) string { return s }, func(s string, r ListRow) {
+			if s == "beta" {
+				r.Element().Key("custom-beta")
+			}
+			Text("Item " + s)
+		}).RowHeight(24).RowLabel(func(s string) string { return "Item " + s }).
+			Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 300, 120)
+	if len(tt.e.keys) != 1 {
+		t.Errorf("engine.keys has %d entries, want 1 (only explicit override)", len(tt.e.keys))
+	}
+	tree := tt.accessTree()
+	keys := tt.e.automationKeys(tree)
+	byKey := map[any]string{}
+	for _, n := range tree.Nodes {
+		if k, ok := keys[n.ID]; ok {
+			byKey[k] = n.Label
+		}
+	}
+	for k, label := range map[any]string{"alpha": "Item alpha", "custom-beta": "Item beta"} {
+		if byKey[k] != label {
+			t.Errorf("key %v names %q, not %q (keys %v)", k, byKey[k], label, byKey)
+		}
+	}
+	if _, ok := byKey["beta"]; ok {
+		t.Errorf("overridden row key \"beta\" still reported in automationKeys: %v", byKey)
+	}
+}
+
+// TestAutomationKeysOfPointers: a row keyed by a pointer has no key, as
+// what it points to is the app's own and changes, and the row around it
+// keeps its own.
+func TestAutomationKeysOfPointers(t *testing.T) {
+	type task struct {
+		title string
+		done  bool
+	}
+	days := NewSignalFunc([]string{"monday", "tuesday"}, nil)
+	tasks := NewSignalFunc([]*task{{title: "Milk"}, {title: "Bread"}}, nil)
+	link := &url.URL{Scheme: "https", Host: "mygo.dev"}
+	tt := NewTester(func() {
+		For(days, func(d string) string { return d }, func(d string) {
+			For(tasks, func(k *task) *task { return k }, func(k *task) { Button(d + " " + k.title) })
+		})
+		Button("Open").Key(link)
+	}, 400, 300)
+	tree := tt.accessTree()
+	keys := tt.e.automationKeys(tree)
+	got := map[string]any{}
+	for _, n := range tree.Nodes {
+		if k, ok := keys[n.ID]; ok {
+			got[n.Label] = k
+		}
+	}
+	want := map[string]any{"monday Milk": "monday", "tuesday Milk": "tuesday", "Open": link}
+	if !maps.Equal(got, want) {
+		t.Errorf("keys by label: %v, want %v", got, want)
+	}
+}
+
 // TestAutomationActions: plugins/automation's actions, which come as
 // assistive technology's, press, type into, step and check elements.
 func TestAutomationActions(t *testing.T) {
 	view, count, name, level, dark := automationFixture()
 	tt := NewTester(view, 400, 300)
 	id := func(label string) uint64 {
-		for _, n := range tt.Access().Nodes {
+		for _, n := range tt.accessTree().Nodes {
 			if n.Label == label {
 				return n.ID
 			}

@@ -332,8 +332,156 @@ func TestTextAfterSpilledPathsDrawsFromTheAtlas(t *testing.T) {
 		t.Fatal("the text draws no glyphs from the atlas")
 	}
 	for _, l := range tt.e.paths.spill.layers {
-		if l.s == s && len(l.mini.Ops) > 0 {
+		if l.s == s && l.spillSheet != nil {
 			t.Errorf("the layer still holds %d ops", len(l.mini.Ops))
 		}
 	}
+}
+
+// TestPathsDoNotYieldBeforeAtlasReachesMaxSize checks that glyphs missing
+// while the mask atlas is still smaller than scene.MaxAtlasSize does not
+// lock large paths into CPU spilling once MakeRoom grows the atlas enough
+// to hold both the paths and the text.
+func TestPathsDoNotYieldBeforeAtlasReachesMaxSize(t *testing.T) {
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+
+	strokeBox := func(p *Painter, w, h float32) {
+		var box Path
+		box.MoveTo(10, 10).LineTo(10+w, 10).LineTo(10+w, 10+h).LineTo(10, 10+h).Close()
+		p.StrokePath(&box, 2, style.RGBA(20, 60, 230, 0.5))
+	}
+
+	stage := 0
+	tt, el := drawing(1000, 600, func(p *Painter, r Rect) {
+		switch stage {
+		case 0:
+			// Grow empty atlas from 256×256 to 1024×1024.
+			strokeBox(p, 520, 2)
+		case 1:
+			// Stage p0 as transient in 1024×1024.
+			strokeBox(p, 950, 400)
+		case 2:
+			// Promote p0 to lasting (y=0..405), stage p1 as transient.
+			strokeBox(p, 950, 400)
+			strokeBox(p, 950, 290)
+		case 3:
+			// Promote p1 to lasting (y=405..700), stage p2 as transient.
+			strokeBox(p, 950, 290)
+			strokeBox(p, 950, 210)
+		case 4:
+			// Promote p2 to lasting (y=700..915).
+			strokeBox(p, 950, 210)
+		case 5:
+			// On try 0 (1024×1024): p0, p1, p2 hit lasting masks (y=0..915);
+			// p3 (520×130) misses, sets crowded, and unkeeps p0..p2 so MakeRoom
+			// sees only p3 and keeps the atlas at 1024×1024.
+			// On try 1 (still 1024×1024): p0..p2 tile into 3 shelves (y=0..915,
+			// width 956), leaving no room for the 160px text glyphs before
+			// MakeRoom grows the atlas to 2048×2048.
+			strokeBox(p, 950, 400)
+			strokeBox(p, 950, 290)
+			strokeBox(p, 950, 210)
+			strokeBox(p, 520, 130)
+			p.Text(p.ShapeText("WWWW", style.FontSize(160), 0), 20, 420, style.RGB(0, 0, 0))
+		}
+	})
+	for s := 1; s <= 4; s++ {
+		stage = s
+		el.Repaint()
+		tt.Frame()
+	}
+	if a := tt.e.text.MaskAtlas; a.W >= scene.MaxAtlasSize || a.H >= scene.MaxAtlasSize {
+		t.Fatalf("warmup already reached max atlas size: %dx%d", a.W, a.H)
+	}
+	stage = 5
+	el.Repaint()
+	tt.Frame()
+	if tt.e.paths.spill.yield >= tt.e.paints {
+		t.Errorf("paths yielded to CPU while atlas had not yet grown to max before lastRoom: atlas=%dx%d yield=%d paints=%d",
+			tt.e.text.MaskAtlas.W, tt.e.text.MaskAtlas.H, tt.e.paths.spill.yield, tt.e.paints)
+	}
+	if tt.e.paths.spill.drawn > 0 {
+		t.Errorf("paths spilled to CPU (%d drawn) even though atlas (%dx%d) had room after MakeRoom: log=%q",
+			tt.e.paths.spill.drawn, tt.e.text.MaskAtlas.W, tt.e.text.MaskAtlas.H, out.String())
+	}
+	// Verify both the paths and the text rendered cleanly from the atlas.
+	img := tt.Image()
+	dark := 0
+	for y := 420; y < 580; y++ {
+		for x := 20; x < 700; x++ {
+			if c := img.RGBAAt(x, y); c.R < 50 && c.G < 50 && c.B < 50 {
+				dark++
+			}
+		}
+	}
+	if dark == 0 {
+		t.Errorf("text after paths rendered no dark pixels on stage 5")
+	}
+	// Next frame must also paint without spilling.
+	el.Repaint()
+	tt.Frame()
+	if tt.e.paths.spill.drawn > 0 {
+		t.Errorf("following frame spilled paths to CPU (%d drawn) with atlas %dx%d",
+			tt.e.paths.spill.drawn, tt.e.text.MaskAtlas.W, tt.e.text.MaskAtlas.H)
+	}
+}
+
+// TestSpilledLayersShareOneBitmap draws many runs of large paths, each
+// after a fill, into a canvas and into the window. Each run is a layer of
+// its own, but they draw into one bitmap of the scene's size, one after
+// the other: the canvas keeps what its layers show, not a bitmap of its
+// size for each (some hundred megabytes for a map of a few thousand
+// paths).
+func TestSpilledLayersShareOneBitmap(t *testing.T) {
+	defer func(was bool) { spillEveryPath = was }(spillEveryPath)
+	spillEveryPath = true
+	const n = 12
+	runs := func(p *Painter) {
+		for i := range n {
+			var path Path
+			x := float32(20 + 30*i)
+			path.MoveTo(x, 20).LineTo(x+20, 20).LineTo(x+20, 40).LineTo(x, 40).Close()
+			p.FillPath(&path, style.RGB(20, 60, 230))
+			p.Fill(Rect{X: x, Y: 60, W: 20, H: 20}, style.RGB(230, 40, 20), 0)
+		}
+	}
+	canvas := NewCanvas(800, 600)
+	drawn := false
+	tt, el := drawing(800, 600, func(p *Painter, r Rect) {
+		if !drawn {
+			drawn = true
+			canvas.Draw(p, runs)
+		}
+		p.ImageRegion(canvas.Bitmap(), Rect{W: 800, H: 600}, r, ImageOptions{})
+	})
+	check := func(when string, most int) {
+		t.Helper()
+		sp := &tt.e.paths.spill
+		if len(sp.layers) != n {
+			t.Errorf("%s: %d layers, want %d", when, len(sp.layers), n)
+		}
+		for i, l := range sp.layers {
+			if l.spillSheet != nil {
+				t.Errorf("%s: layer %d keeps what it drew with", when, i)
+			}
+		}
+		if len(sp.sheets) > most {
+			t.Errorf("%s: %d bitmaps to draw into, want at most %d", when, len(sp.sheets), most)
+		}
+		img := tt.Image()
+		for i := range n {
+			if c := img.RGBAAt(30+30*i, 30); c.B < 200 || c.R > 60 {
+				t.Errorf("%s: path %d shows %v", when, i, c)
+			}
+		}
+	}
+	check("drawn", 1)
+	// Unused for a while, the last one goes too; what the canvas shows stays.
+	for range 2*pathCrowdedPaints + 2 {
+		el.Repaint()
+		tt.Frame()
+	}
+	check("later", 0)
 }

@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -228,6 +228,10 @@ type surface struct {
 	im                ptr // GtkIMContext
 	cursor            platform.Cursor
 	gesture           scrollGesture
+	// kinetic is the coasting after the fingers left a touchpad on
+	// Wayland, which scrolls as coastEvent does where it lifted.
+	kinetic    kinetic
+	coastEvent platform.SurfaceEvent
 	// texture is the frame the widget shows, width×height device pixels,
 	// and opaque that its pixels have no alpha.
 	primaryBoard, primaryOffer ptr    // our last PRIMARY provider, held to check ownership
@@ -270,6 +274,7 @@ type surface struct {
 	// points numbers the fingers, for the views that follow each.
 	points touchPoints
 
+	focused   bool // the focus controller has entered the area
 	textInput bool
 	caret     platform.RectF
 	input     platform.TextInputState
@@ -623,6 +628,21 @@ func (s *surface) PresentDamage(pix []byte, stride, width, height int, damage []
 	s.show(gdkMemoryBuilderBuild(b), width, height)
 }
 
+// DisplayBackend reports the windowing system GTK opened ("wayland" or
+// "x11"), so the Vulkan renderer enables the same surface instance
+// extension as GTK and Mesa's device-select layer orders the GPUs
+// identically for both.
+func (s *surface) DisplayBackend() string {
+	switch {
+	case s.w.b.onWayland:
+		return "wayland"
+	case s.w.b.onX11:
+		return "x11"
+	default:
+		return ""
+	}
+}
+
 // DMABUFFormats returns the formats and modifiers of DMA-BUFs GTK shows:
 // those its renderer imports, and the linear ones it maps.
 func (s *surface) DMABUFFormats() []platform.DMABUFFormat {
@@ -831,20 +851,45 @@ func (s *surface) SetCursor(c platform.Cursor) {
 	gtkWidgetSetCursor(s.w.contentWidget(), cur)
 }
 
+func (s *surface) focusIn() {
+	// GTK can send enter before gtk_widget_has_focus becomes true.
+	// SurfaceFocus can call SetTextInput to reactivate an editor
+	// that lost the input method on blur.
+	s.focused = true
+	if s.imFocused() {
+		gtkIMContextFocusIn(s.im)
+	}
+	s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+}
+
+func (s *surface) focusOut() {
+	s.focused = false
+	if s.imFocused() {
+		gtkIMContextFocusOut(s.im)
+	}
+	s.down.clear()
+	s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
+}
+
 func (s *surface) SetTextInput(t platform.TextInputState) {
 	active, caret := t.Active, t.Caret
 	if s.textInput && (!active || s.input.Client != t.Client || t.NoInputMethod) {
 		s.clientComposition.Reset()
 		gtkIMContextReset(s.im)
 	}
-	// Without input methods, the input context loses the focus, as a
-	// Wayland compositor's input method grabs the keys while it has it,
-	// and keys type the layout's characters (typed), as winit's do.
-	if was, raw := s.rawInput(), active && t.NoInputMethod; raw != was {
-		if raw {
-			gtkIMContextFocusOut(s.im)
-		} else if gtkWidgetHasFocus(s.area) {
+	// The input context has the focus while the area has it and a text
+	// input takes text with input methods. Without input methods, it
+	// loses it, as a Wayland compositor's input method grabs the keys
+	// while it has it, and keys type the layout's characters (typed), as
+	// winit's do. With no text input it loses it too: a Wayland compositor
+	// then takes the keyboard as text input, and delivers a held key's
+	// auto-repeat as a release and a press each, where it comes as presses
+	// with no release between otherwise (keysDown tells a repeat by that).
+	if was, want := s.imFocused(), active && !t.NoInputMethod; s.focused && want != was {
+		if want {
 			gtkIMContextFocusIn(s.im)
+		} else {
+			gtkIMContextFocusOut(s.im)
 		}
 	}
 	s.input = t
@@ -858,6 +903,10 @@ func (s *surface) SetTextInput(t platform.TextInputState) {
 // rawInput reports whether the focused element takes text with input
 // methods off (NoInputMethod).
 func (s *surface) rawInput() bool { return s.textInput && s.input.NoInputMethod }
+
+// imFocused reports whether the input context takes the focus with the
+// area: while the focused element takes text with input methods.
+func (s *surface) imFocused() bool { return s.textInput && !s.input.NoInputMethod }
 
 // typed sends the text a key press types with input methods off: the
 // character of its keyval, unless a modifier makes it a shortcut, as
@@ -908,7 +957,13 @@ func (s *surface) point(event ptr) (float64, float64) {
 func (s *surface) event(event ptr) bool {
 	switch typ := gdkEventGetEventType(event); typ {
 	case gdkButtonPress, gdkButtonRelease:
-		if typ == gdkButtonPress && s.w.edgeEvent(event, typ) {
+		if typ == gdkButtonPress {
+			// A press stops the coasting, as it does in GTK's views.
+			s.kinetic.stop()
+			if s.w.edgeEvent(event, typ) {
+				return true
+			}
+		} else if s.w.edgeRelease(event) {
 			return true
 		}
 		return s.buttonEvent(typ, event)
@@ -926,7 +981,9 @@ func (s *surface) event(event ptr) bool {
 		return s.keyEvent(typ, event)
 	case gdkTouchBegin, gdkTouchUpdate, gdkTouchEnd, gdkTouchCancel:
 		if typ == gdkTouchBegin {
-			// A touch gives the keyboard as a press does.
+			// A touch gives the keyboard as a press does, and stops the
+			// coasting.
+			s.kinetic.stop()
 			s.w.layerPressed()
 		}
 		s.touchEvent(typ, event)
@@ -935,6 +992,8 @@ func (s *surface) event(event ptr) bool {
 		s.pinchEvent(event)
 		return true
 	case gdkGrabBroken:
+		s.w.dragPending = false
+		s.w.endLayerMove()
 		s.grabBroken()
 	}
 	return false
@@ -972,14 +1031,14 @@ func (s *surface) buttonEvent(typ int32, event ptr) bool {
 		s.setLastPointer(event)
 	}
 	x, y := s.point(event)
-	pointer, pressure := eventDevice(event)
+	pointer, pressure, pressureKnown := eventDevice(event)
 	time, tiltX, tiltY, twist := pointerAxes(event, pointer)
 	clicks := 0
 	if kind == platform.PointerDown {
 		clicks = s.clicks.Press(button, x, y, gdkEventGetTime(event), doubleClick())
 	}
 	s.send(platform.SurfaceEvent{Kind: kind, X: x, Y: y, Button: button, Clicks: clicks, Mods: mods, Pointer: pointer, Pressure: pressure,
-		Time: time, TiltX: tiltX, TiltY: tiltY, Twist: twist})
+		PressureKnown: pressureKnown, Time: time, TiltX: tiltX, TiltY: tiltY, Twist: twist})
 	if kind == platform.PointerUp && button == 0 && s.dragRequest == nil {
 		s.setLastPointer(0)
 	}
@@ -996,10 +1055,10 @@ func (s *surface) motionEvent(event ptr) {
 		s.setLastPointer(event)
 	}
 	x, y := s.point(event)
-	pointer, pressure := eventDevice(event)
+	pointer, pressure, pressureKnown := eventDevice(event)
 	time, tiltX, tiltY, twist := pointerAxes(event, pointer)
 	s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y, Mods: gdkMods(state), Pointer: pointer, Pressure: pressure,
-		Time: time, TiltX: tiltX, TiltY: tiltY, Twist: twist})
+		PressureKnown: pressureKnown, Time: time, TiltX: tiltX, TiltY: tiltY, Twist: twist})
 }
 
 // grabBroken handles the pointer's grab of a press, implicit or not, gone
@@ -1044,7 +1103,8 @@ func (s *surface) touchEvent(typ int32, event ptr) {
 	s.touched = true
 	seq, t := gdkEventGetEventSequence(event), gdkEventGetTime(event)
 	x, y := s.point(event)
-	mods, pressure, time := gdkMods(gdkEventGetModifierState(event)), eventPressure(event), float64(t)
+	mods, time := gdkMods(gdkEventGetModifierState(event)), float64(t)
+	pressure, pressureKnown := eventPressure(event)
 	first := typ == gdkTouchBegin && gdkTouchEventGetEmulating(event)
 	// Each finger, for the views that follow each, besides what the
 	// gesture makes of them. GDK tells no size of their contact: Width
@@ -1057,7 +1117,7 @@ func (s *surface) touchEvent(typ int32, event ptr) {
 	}
 	if kind, id, ok := s.points.event(typ, seq); ok {
 		finger.Kind, finger.ID, finger.X, finger.Y = kind, id, x, y
-		finger.Mods, finger.Pressure, finger.Time = mods, pressure, time
+		finger.Mods, finger.Pressure, finger.PressureKnown, finger.Time = mods, pressure, pressureKnown, time
 		s.send(finger)
 	}
 	var evs []platform.SurfaceEvent
@@ -1076,7 +1136,7 @@ func (s *surface) touchEvent(typ int32, event ptr) {
 	}
 	for _, ev := range evs {
 		ev.Mods = mods
-		ev.Pointer, ev.Pressure, ev.Time = platform.PointerTouch, pressure, time
+		ev.Pointer, ev.Pressure, ev.PressureKnown, ev.Time = platform.PointerTouch, pressure, pressureKnown, time
 		if ev.Kind == platform.PointerDown {
 			if !gtkWidgetHasFocus(s.area) {
 				gtkWidgetGrabFocus(s.area)
@@ -1112,7 +1172,7 @@ const (
 // pressure of its axes: a tablet's pen or eraser, or a touchscreen's
 // finger GDK makes a mouse of, else a mouse or a touchpad, whose pressure
 // the content leaves to Pointer Events' default.
-func eventDevice(event ptr) (platform.PointerKind, float64) {
+func eventDevice(event ptr) (platform.PointerKind, float64, bool) {
 	k := platform.PointerMouse
 	if tool := gdkEventGetDeviceTool(event); tool != 0 {
 		if t := gdkDeviceToolGetToolType(tool); t == gdkToolPen || t == gdkToolEraser {
@@ -1128,9 +1188,10 @@ func eventDevice(event ptr) (platform.PointerKind, float64) {
 		}
 	}
 	if k == platform.PointerMouse {
-		return k, 0
+		return k, 0, false
 	}
-	return k, eventPressure(event)
+	p, ok := eventPressure(event)
+	return k, p, ok
 }
 
 // pointerAxes returns the time of an event in milliseconds and, of a
@@ -1167,13 +1228,13 @@ func axisRotationDegrees(value float64) int {
 }
 
 // eventPressure returns the pressure of an event's axes, which GDK
-// scales from 0 to 1 (GDK_AXIS_PRESSURE), or 0 for none.
-func eventPressure(event ptr) float64 {
+// scales from 0 to 1 (GDK_AXIS_PRESSURE), and whether the event carried it.
+func eventPressure(event ptr) (float64, bool) {
 	var v float64
 	if !gdkEventGetAxis(event, gdkAxisPressure, &v) {
-		return 0
+		return 0, false
 	}
-	return v
+	return v, true
 }
 
 // emulated tells that a button or motion event is the mouse GDK makes of
@@ -1188,7 +1249,8 @@ func (s *surface) emulated(event ptr) bool {
 
 // scrollEvent converts a GdkScrollEvent to the content's scroll at x, y.
 // A wheel's notches scroll 50 DIPs each, and glide; a touchpad's scrolls
-// (GDK's surface unit) by its pixels, precisely.
+// (GDK's surface unit) by 2.5 times its pixels, precisely, as GTK's
+// scrolled windows do (touchpadScale).
 func scrollEvent(event ptr, x, y float64) platform.SurfaceEvent {
 	ev := platform.SurfaceEvent{Kind: platform.PointerScroll, X: x, Y: y, Mods: gdkMods(gdkEventGetModifierState(event))}
 	const step = 50
@@ -1197,7 +1259,7 @@ func scrollEvent(event ptr, x, y float64) platform.SurfaceEvent {
 	switch dir := gdkScrollEventGetDirection(event); dir {
 	case 4: // smooth: a touchpad's, or on X11 one in the wheel's unit
 		if gdkScrollEventGetUnit(event) == gdkScrollUnitSurface {
-			ev.DX, ev.DY, ev.Precise = dx, dy, true
+			ev.DX, ev.DY, ev.Precise = dx*touchpadScale, dy*touchpadScale, true
 			break
 		}
 		ev.DX, ev.DY = dx*step, dy*step
@@ -1228,11 +1290,71 @@ func scrollEvent(event ptr, x, y float64) platform.SurfaceEvent {
 }
 
 // scrollEvent is scrollEvent's for the surface, with the phase of a
-// touchpad's gesture.
+// touchpad's gesture, which the content coasts after (coast).
 func (s *surface) scrollEvent(event ptr, x, y float64) platform.SurfaceEvent {
 	ev := scrollEvent(event, x, y)
-	ev.Phase = s.gesture.phase(touchpadGesture(event), gdkScrollEventIsStop(event))
+	touchpad := touchpadGesture(event)
+	ev.Phase = s.gesture.phase(touchpad, gdkScrollEventIsStop(event))
+	s.coast(ev, touchpad, gdkEventGetTime(event))
 	return ev
+}
+
+// coast follows a scroll for the coasting after the fingers lift from a
+// touchpad on Wayland, which the compositor leaves to the client, as GTK
+// coasts (kinetic): the content then scrolls on in Momentum scrolls, as
+// the system sends them on macOS and Windows, from the tick callback.
+// Any other scroll stops it, as the fingers scrolling again do.
+func (s *surface) coast(ev platform.SurfaceEvent, touchpad bool, time uint32) {
+	if !touchpad {
+		s.kinetic.stop()
+		return
+	}
+	switch ev.Phase {
+	case platform.ScrollBegan:
+		s.kinetic.begin()
+		s.kinetic.move(ev.DX, ev.DY, time)
+	case platform.ScrollMoved:
+		s.kinetic.move(ev.DX, ev.DY, time)
+	case platform.ScrollEnded:
+		s.kinetic.move(0, 0, time)
+		if s.kinetic.lift(s.frameTime()) {
+			s.coastEvent = platform.SurfaceEvent{Kind: platform.PointerScroll, X: ev.X, Y: ev.Y,
+				Precise: true, Momentum: true, Mods: ev.Mods}
+			s.RequestFrame()
+		}
+	}
+}
+
+// coastStep scrolls the content as far as the coasting goes by the frame
+// clock's time: it stops where nothing scrolls any more, as at the end of
+// the content, and asks for the next frame while it goes on.
+func (s *surface) coastStep(clock ptr) {
+	if !s.kinetic.on {
+		return
+	}
+	dx, dy, more := s.kinetic.step(gdkFrameClockGetFrameTime(clock))
+	if dx != 0 || dy != 0 {
+		ev := s.coastEvent
+		ev.DX, ev.DY = dx, dy
+		if !s.send(ev) {
+			s.kinetic.stop()
+			return
+		}
+	}
+	if more {
+		s.again = true
+	}
+}
+
+// frameTime returns the time of the window's frame clock, in
+// microseconds, or 0 before it has one.
+func (s *surface) frameTime() int64 {
+	if surf := widgetSurface(s.area); surf != 0 {
+		if c := gdkSurfaceGetFrameClock(surf); c != 0 {
+			return gdkFrameClockGetFrameTime(c)
+		}
+	}
+	return 0
 }
 
 // touchpadGesture tells that a scroll event is of the fingers on a
@@ -1556,6 +1678,7 @@ func initSurfaceCallbacks() {
 			return false
 		}
 		s.again, s.ticking = false, true
+		s.coastStep(clock)
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
 		s.ticking = false
 		if !s.again {
@@ -1618,7 +1741,12 @@ func initSurfaceCallbacks() {
 		return s.event(event)
 	})
 	cbSurfaceEnter = purego.NewCallback(func(controller ptr, x, y float64, data ptr) {
-		if s := b().surfaceOf(data); s != nil && !crossingIgnored(controller) {
+		s := b().surfaceOf(data)
+		if s == nil {
+			return
+		}
+		s.w.pointerCrossed(controller, true, x, y)
+		if !crossingIgnored(controller) {
 			var mods platform.Modifiers
 			if ev := gtkEventControllerGetCurrentEvent(controller); ev != 0 {
 				mods = gdkMods(gdkEventGetModifierState(ev))
@@ -1627,7 +1755,12 @@ func initSurfaceCallbacks() {
 		}
 	})
 	cbSurfaceLeave = purego.NewCallback(func(controller, data ptr) {
-		if s := b().surfaceOf(data); s != nil && !crossingIgnored(controller) {
+		s := b().surfaceOf(data)
+		if s == nil {
+			return
+		}
+		s.w.pointerCrossed(controller, false, 0, 0)
+		if !crossingIgnored(controller) {
 			s.sendInput(platform.SurfaceEvent{Kind: platform.PointerLeave})
 		}
 	})
@@ -1645,21 +1778,12 @@ func initSurfaceCallbacks() {
 	})
 	cbSurfaceFocusIn = purego.NewCallback(func(controller, data ptr) {
 		if s := b().surfaceOf(data); s != nil {
-			s.handleInput(func() {
-				if !s.rawInput() {
-					gtkIMContextFocusIn(s.im)
-				}
-				s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
-			})
+			s.handleInput(s.focusIn)
 		}
 	})
 	cbSurfaceFocusOut = purego.NewCallback(func(controller, data ptr) {
 		if s := b().surfaceOf(data); s != nil {
-			s.handleInput(func() {
-				gtkIMContextFocusOut(s.im)
-				s.down.clear()
-				s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
-			})
+			s.handleInput(s.focusOut)
 		}
 	})
 	cbIMCommit = purego.NewCallback(func(im, str, data ptr) {

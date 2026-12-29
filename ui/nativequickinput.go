@@ -63,8 +63,9 @@ func (el Element) NativeQuickInput(spec NativeQuickInputSpec) Element {
 	nq.byID[anchorID] = ne
 	nq.dirty = true
 	x := e.x(id)
-	prevGone := x.gone
-	x.gone = func() {
+	m := x.moreOf()
+	prevGone := m.gone
+	m.gone = func() {
 		if prevGone != nil {
 			prevGone()
 		}

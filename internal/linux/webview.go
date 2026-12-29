@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -368,6 +368,7 @@ func (w *window) closeWebView() {
 		return
 	}
 	w.closed = true
+	w.schemeRequests.close()
 	b := w.b
 	delete(b.webViews, w.id)
 	delete(b.byWebView, w.web)

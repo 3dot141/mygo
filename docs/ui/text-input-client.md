@@ -81,9 +81,13 @@ recognized by the engine:
 
 Keyboard navigation, pointer selection, clipboard policy and rendering
 belong to your element's `OnKey`, `OnPointer`, `OnScroll` and `Draw`
-handlers. To expose the text and selection to assistive technology,
-attach `Element.Access` (and `Element.AccessChildren` for per-line
-nodes).
+handlers. While assistive technology is reading the window, the engine
+lazily reads the element's accessible value from `TextForRange`,
+converts `Selection()` from UTF-16 code units to runes, and reflects
+`TextInputOptions.ReadOnly()`; pair `TextInputClient` with
+`Element.Role(ui.RoleTextField)`, `Element.Label`, `Element.Placeholder`,
+`Element.Multiline`, and `Element.ReadOnly` as needed, and call
+`Element.Repaint` when the client's text or selection changes.
 
 ## `TextClient`
 
@@ -132,15 +136,17 @@ For single-line glyph-by-glyph placement, see `ui.Shape` and
 
 ## Rich text layout
 
-`ui.ShapeRichText(spans, style, width)` (or `c.ShapeRichText`, in the
-window's theme font and size where `style` names none) lays a
+`ui.ShapeRichText(spans, style, width)` (or `c.ShapeRichText`, or
+`p.ShapeRichText` in a `Draw`, in the window's theme font and size where
+`style` names none, and in the painter's text system) lays a
 `[]ui.Span` out as `ShapeText` lays a string, each span in the font its `Style` gives over
 `style`'s, with its inline objects (`ObjectWidth`, `ObjectHeight`,
 `ObjectDescent`, whose boxes are the layout's glyphs marked `Object`) and
 its `BaselineShift`. Paint it with `p.TextSpans(layout, spans, x, y,
 color)`, with its spans' colors, backgrounds and lines, or with
 `p.TextColored`, giving each rune a color of your own. `ui.ShapeRichTextWith(spans, style, ui.TextShape{...})`
-lays it out as the paragraphs of a rich text editor or of a book:
+(or `c.ShapeRichTextWith`, or `p.ShapeRichTextWith` in a `Draw`, as
+above) lays it out as the paragraphs of a rich text editor or of a book:
 
 - `Align` aligns the lines within `Width`: `s.Start`, `s.Center` or
   `s.End`; `RTL` lays them out as in an element laid out right to left.

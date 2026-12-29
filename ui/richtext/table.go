@@ -3,6 +3,7 @@ package richtext
 import (
 	"strings"
 
+	"github.com/egoist/mygo/internal/rope"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
@@ -80,8 +81,13 @@ func splitRuns(runs []Run, sep rune) [][]Run {
 
 // cellText returns s as a cell's text: no tabs, its lines broken by line
 // separators.
+var cellTextReplacer = strings.NewReplacer("\t", " ", "\r\n", string(CellLineBreak), "\n", string(CellLineBreak))
+
 func cellText(s string) string {
-	return strings.NewReplacer("\t", " ", "\r\n", string(CellLineBreak), "\n", string(CellLineBreak)).Replace(s)
+	if !strings.ContainsAny(s, "\t\r\n") {
+		return s
+	}
+	return cellTextReplacer.Replace(s)
 }
 
 // sameTable reports whether a body row of style b, right after a row of
@@ -173,18 +179,23 @@ func cellMarkdown(runs []Run) string {
 // range holds whole, from its first row's start to its last row's end,
 // goes with its rows' tabs and newlines, as select all and Delete take it
 // away; plain is set when the row at start goes so, for its paragraph to
-// be one no more. The newline of an empty paragraph by a table goes, as
-// does the one before it after a row, so Backspace and Delete take an
-// empty paragraph away and keep the row.
+// be one no more. Leading or trailing empty paragraphs at the ends of the
+// range go beside a kept row, so Backspace and Delete take an empty
+// paragraph away and keep the row, without merging surrounding paragraphs
+// or tables across it.
 func keepCells(t Text, start, end int, s string) (spans [][2]int, ins string, plain, ok bool) {
 	seq := t.seq()
 	n := t.ParagraphCount()
 	pa, pz := t.paraAt(start), t.paraAt(end)
 	isRow := func(p int) bool { return seqAt(seq, p).style.Row != NoRow }
 	row := false
-	for p := pa; p <= pz && !row; p++ {
-		row = isRow(p)
-	}
+	seqEach(seq, pa, func(p int, rp *richPara) bool {
+		if rp.style.Row != NoRow {
+			row = true
+			return false
+		}
+		return p < pz
+	})
 	if !row {
 		return nil, s, false, false
 	}
@@ -205,14 +216,55 @@ func keepCells(t Text, start, end int, s string) (spans [][2]int, ins string, pl
 				return !r.whole
 			}
 		}
+		// If the range does not even span row p whole, it cannot span the
+		// table holding row p whole; skip walking the table.
+		rp := seqAt(seq, p)
+		// If row p directly continues the previous non-whole table range, extend
+		// it in O(1) so multi-row partial selections stay linear.
+		if k := len(tables) - 1; k >= 0 && !tables[k].whole && p == tables[k].z+1 && sameTable(seqAt(seq, p-1).style, rp.style) {
+			tables[k].z = p
+			return true
+		}
+		ps := t.paraStart(p)
+		if start > ps || end < ps+rp.n {
+			tables = append(tables, tableRange{p, p, false})
+			return true
+		}
+		// Walk only within [pa, pz]: if the table extends outside the edited
+		// paragraph span, the range cannot hold it whole.
 		a, z := p, p
-		for a > 0 && sameTable(seqAt(seq, a-1).style, seqAt(seq, a).style) {
-			a--
+		ruledOut := false
+		if p > 0 {
+			prev := rp.style
+			seqEachBack(seq, p-1, func(i int, q *richPara) bool {
+				if !sameTable(q.style, prev) {
+					return false
+				}
+				if i < pa {
+					ruledOut = true
+					return false
+				}
+				a = i
+				prev = q.style
+				return true
+			})
 		}
-		for z+1 < n && sameTable(seqAt(seq, z).style, seqAt(seq, z+1).style) {
-			z++
+		if !ruledOut && p+1 < n {
+			prev := rp.style
+			seqEach(seq, p+1, func(i int, q *richPara) bool {
+				if !sameTable(prev, q.style) {
+					return false
+				}
+				if i > pz {
+					ruledOut = true
+					return false
+				}
+				z = i
+				prev = q.style
+				return true
+			})
 		}
-		w := start <= t.paraStart(a) && end >= t.paraStart(z)+seqAt(seq, z).n
+		w := !ruledOut && start <= t.paraStart(a) && end >= t.paraStart(z)+seqAt(seq, z).n
 		tables = append(tables, tableRange{a, z, w})
 		return !w
 	}
@@ -220,36 +272,81 @@ func keepCells(t Text, start, end int, s string) (spans [][2]int, ins string, pl
 	if kept(pa) {
 		s = cellText(s)
 	}
+	if start >= end {
+		return nil, s, plain, true
+	}
+	// Leading and trailing empty non-row paragraphs within [pa, pz] can be
+	// removed beside a kept row without bridging across to another paragraph.
+	emptyBefore, emptyAfter := pa-1, pz+1
+	if pa < pz {
+		seqEach(seq, pa, func(i int, q *richPara) bool {
+			if q.style.Row != NoRow || q.n != 0 {
+				return false
+			}
+			emptyBefore = i
+			return i < pz
+		})
+		seqEachBack(seq, pz, func(i int, q *richPara) bool {
+			if q.style.Row != NoRow || q.n != 0 {
+				return false
+			}
+			emptyAfter = i
+			return i > pa
+		})
+	}
 	// stays reports whether the newline after paragraph p stays.
 	stays := func(p int) bool {
-		here, next := seqAt(seq, p), seqAt(seq, min(p+1, n-1))
 		switch {
-		case !isRow(p) && here.n == 0:
-			return false // the empty paragraph goes, its newline with it
-		case kept(p) && !isRow(p+1) && next.n == 0:
-			return false // the row takes the empty paragraph after it
+		case p <= emptyBefore:
+			return false // leading empty paragraphs go, their newlines with them
+		case kept(p) && p+1 >= emptyAfter:
+			return false // the row takes trailing empty paragraphs after it
 		}
 		return kept(p) || kept(p+1)
 	}
-	from, p := start, pa
-	for k, r := range []rune(t.Slice(start, end).String()) {
-		at, stay := start+k, false
-		switch r {
-		case CellSeparator:
-			stay = kept(p)
-		case '\n':
-			stay = stays(p)
-			p++
+	from, p, at := start, pa, start
+	b0 := rope.ByteOfRune(t.text, start)
+	b1 := rope.ByteOfRune(t.text, end)
+	rope.Chunks(t.text, b0, b1, func(chunk string) bool {
+		if !strings.ContainsAny(chunk, "\t\n") {
+			at += rope.CountRunes(chunk)
+			return true
 		}
-		if stay {
-			if at > from {
-				spans = append(spans, [2]int{from, at})
+		for _, r := range chunk {
+			stay := false
+			switch r {
+			case CellSeparator:
+				stay = kept(p)
+			case '\n':
+				stay = stays(p)
+				p++
 			}
-			from = at + 1
+			if stay {
+				if at > from {
+					spans = append(spans, [2]int{from, at})
+				}
+				from = at + 1
+			}
+			at++
 		}
-	}
+		return true
+	})
 	if end > from {
 		spans = append(spans, [2]int{from, end})
+	}
+	// Deleting from a paragraph's start through the end of a removed table
+	// joins that paragraph onto the table's last row, inheriting its Row
+	// style in Text.Replace; clear it unless that row stayed. Conversely,
+	// deleting leading empty paragraphs onto a kept row lands start in that
+	// row, so s must be sanitized for a cell.
+	if len(spans) > 0 && spans[0][0] == start && start == t.paraStart(pa) {
+		p0 := t.paraAt(spans[0][1])
+		if !plain {
+			plain = isRow(p0) && !kept(p0)
+		}
+		if kept(p0) {
+			s = cellText(s)
+		}
 	}
 	return spans, s, plain, true
 }

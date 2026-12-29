@@ -151,6 +151,8 @@ class ThemeReply(
     @JvmField var longPressTimeout: Long = 0L,
     @JvmField var minimumFling: Double = 0.0,
     @JvmField var maximumFling: Double = 0.0,
+    @JvmField var touchscreen: Boolean = false,
+    @JvmField var mouse: Boolean = false,
 ) {
     fun encode(w: WireWriter) {
         w.bool(dark)
@@ -164,6 +166,8 @@ class ThemeReply(
         w.int(longPressTimeout)
         w.float(minimumFling)
         w.float(maximumFling)
+        w.bool(touchscreen)
+        w.bool(mouse)
     }
 }
 
@@ -217,6 +221,7 @@ class CreateWindowCall(
     @JvmField var parent: Long = 0L,
     @JvmField var viewType: String = "",
     @JvmField var viewArgs: String = "",
+    @JvmField var store: Long = 0L,
 ) {
     constructor(r: WireReader) : this() {
         id = r.int()
@@ -238,6 +243,7 @@ class CreateWindowCall(
         parent = r.int()
         viewType = r.string()
         viewArgs = r.string()
+        store = r.int()
     }
 }
 
@@ -641,12 +647,14 @@ class OpenFilesCall(
     @JvmField var multiple: Boolean = false,
     @JvmField var directories: Boolean = false,
     @JvmField var extensions: List<String> = emptyList(),
+    @JvmField var mimeTypes: List<String> = emptyList(),
 ) {
     constructor(r: WireReader) : this() {
         req = r.int()
         multiple = r.bool()
         directories = r.bool()
         extensions = r.strings()
+        mimeTypes = r.strings()
     }
 }
 
@@ -695,10 +703,14 @@ class OpenURLReply(
 class SecretGetCall(
     @JvmField var service: String = "",
     @JvmField var account: String = "",
+    @JvmField var req: Long = 0L,
+    @JvmField var prompt: String = "",
 ) {
     constructor(r: WireReader) : this() {
         service = r.string()
         account = r.string()
+        req = r.int()
+        prompt = r.string()
     }
 }
 
@@ -706,11 +718,15 @@ class SecretGetReply(
     @JvmField var value: ByteArray = ByteArray(0),
     @JvmField var found: Boolean = false,
     @JvmField var error: String = "",
+    @JvmField var code: Long = 0L,
+    @JvmField var pending: Boolean = false,
 ) {
     fun encode(w: WireWriter) {
         w.bytes(value)
         w.bool(found)
         w.string(error)
+        w.int(code)
+        w.bool(pending)
     }
 }
 
@@ -718,19 +734,29 @@ class SecretSetCall(
     @JvmField var service: String = "",
     @JvmField var account: String = "",
     @JvmField var value: ByteArray = ByteArray(0),
+    @JvmField var thisDeviceOnly: Boolean = false,
+    @JvmField var presence: Long = 0L,
+    @JvmField var req: Long = 0L,
 ) {
     constructor(r: WireReader) : this() {
         service = r.string()
         account = r.string()
         value = r.bytes()
+        thisDeviceOnly = r.bool()
+        presence = r.int()
+        req = r.int()
     }
 }
 
 class SecretSetReply(
     @JvmField var error: String = "",
+    @JvmField var code: Long = 0L,
+    @JvmField var pending: Boolean = false,
 ) {
     fun encode(w: WireWriter) {
         w.string(error)
+        w.int(code)
+        w.bool(pending)
     }
 }
 
@@ -761,6 +787,10 @@ class NotifyCall(
     @JvmField var group: String = "",
     @JvmField var silent: Boolean = false,
     @JvmField var level: Long = 0L,
+    @JvmField var actionIDs: List<String> = emptyList(),
+    @JvmField var actionTitles: List<String> = emptyList(),
+    @JvmField var actionForeground: BooleanArray = BooleanArray(0),
+    @JvmField var actionDestructive: BooleanArray = BooleanArray(0),
 ) {
     constructor(r: WireReader) : this() {
         req = r.int()
@@ -771,6 +801,10 @@ class NotifyCall(
         group = r.string()
         silent = r.bool()
         level = r.int()
+        actionIDs = r.strings()
+        actionTitles = r.strings()
+        actionForeground = r.bools()
+        actionDestructive = r.bools()
     }
 }
 
@@ -779,6 +813,14 @@ class RemoveNotificationCall(
 ) {
     constructor(r: WireReader) : this() {
         notificationID = r.string()
+    }
+}
+
+class NotificationActionDoneCall(
+    @JvmField var req: Long = 0L,
+) {
+    constructor(r: WireReader) : this() {
+        req = r.int()
     }
 }
 
@@ -1080,18 +1122,22 @@ class SetCursorCall(
 class AccessibilityChangedCall(
     @JvmField var id: Long = 0L,
     @JvmField var focus: Long = 0L,
+    @JvmField var layout: Boolean = false,
 ) {
     constructor(r: WireReader) : this() {
         id = r.int()
         focus = r.int()
+        layout = r.bool()
     }
 }
 
 class AnnounceCall(
     @JvmField var text: String = "",
+    @JvmField var interrupt: Boolean = false,
 ) {
     constructor(r: WireReader) : this() {
         text = r.string()
+        interrupt = r.bool()
     }
 }
 
@@ -1167,6 +1213,7 @@ class TextMetricsReply(
     @JvmField var ascent: Double = 0.0,
     @JvmField var descent: Double = 0.0,
     @JvmField var xHeight: Double = 0.0,
+    @JvmField var capHeight: Double = 0.0,
     @JvmField var underlinePosition: Double = 0.0,
     @JvmField var underlineThickness: Double = 0.0,
     @JvmField var strikePosition: Double = 0.0,
@@ -1175,6 +1222,7 @@ class TextMetricsReply(
         w.float(ascent)
         w.float(descent)
         w.float(xHeight)
+        w.float(capHeight)
         w.float(underlinePosition)
         w.float(underlineThickness)
         w.float(strikePosition)
@@ -1456,13 +1504,121 @@ class PictureInPictureRestoredCall(
     }
 }
 
+class SetAppBadgeCall(
+    @JvmField var count: Long = 0L,
+) {
+    constructor(r: WireReader) : this() {
+        count = r.int()
+    }
+}
+
+class NewDataStoreCall(
+    @JvmField var id: String = "",
+    @JvmField var ephemeral: Boolean = false,
+) {
+    constructor(r: WireReader) : this() {
+        id = r.string()
+        ephemeral = r.bool()
+    }
+}
+
+class NewDataStoreReply(
+    @JvmField var store: Long = 0L,
+    @JvmField var error: String = "",
+) {
+    fun encode(w: WireWriter) {
+        w.int(store)
+        w.string(error)
+    }
+}
+
+class CloseDataStoreCall(
+    @JvmField var store: Long = 0L,
+) {
+    constructor(r: WireReader) : this() {
+        store = r.int()
+    }
+}
+
+class ListCookiesCall(
+    @JvmField var req: Long = 0L,
+    @JvmField var store: Long = 0L,
+    @JvmField var url: String = "",
+) {
+    constructor(r: WireReader) : this() {
+        req = r.int()
+        store = r.int()
+        url = r.string()
+    }
+}
+
+class SetCookieCall(
+    @JvmField var req: Long = 0L,
+    @JvmField var store: Long = 0L,
+    @JvmField var url: String = "",
+    @JvmField var name: String = "",
+    @JvmField var value: String = "",
+    @JvmField var attributes: String = "",
+    @JvmField var domain: String = "",
+    @JvmField var path: String = "",
+    @JvmField var secure: Boolean = false,
+    @JvmField var httpOnly: Boolean = false,
+    @JvmField var sameSite: String = "",
+) {
+    constructor(r: WireReader) : this() {
+        req = r.int()
+        store = r.int()
+        url = r.string()
+        name = r.string()
+        value = r.string()
+        attributes = r.string()
+        domain = r.string()
+        path = r.string()
+        secure = r.bool()
+        httpOnly = r.bool()
+        sameSite = r.string()
+    }
+}
+
+class DeleteCookieCall(
+    @JvmField var req: Long = 0L,
+    @JvmField var store: Long = 0L,
+    @JvmField var url: String = "",
+    @JvmField var name: String = "",
+    @JvmField var domain: String = "",
+    @JvmField var path: String = "",
+    @JvmField var attributes: String = "",
+) {
+    constructor(r: WireReader) : this() {
+        req = r.int()
+        store = r.int()
+        url = r.string()
+        name = r.string()
+        domain = r.string()
+        path = r.string()
+        attributes = r.string()
+    }
+}
+
+class ClearSiteDataCall(
+    @JvmField var req: Long = 0L,
+    @JvmField var store: Long = 0L,
+    @JvmField var types: Long = 0L,
+) {
+    constructor(r: WireReader) : this() {
+        req = r.int()
+        store = r.int()
+        types = r.int()
+    }
+}
+
 /** The calls Go makes of the host, on the UI thread. */
 interface HostCalls {
     /** the app's bundle and the system's settings, asked once at start */
     fun appInfo(): AppInfoReply
     /** the name of the system's time zone; any thread */
     fun timeZone(): TimeZoneReply
-    /** the appearance, the accessibility preferences, and the thresholds of touch gestures where the system has its own (Android's ViewConfiguration), in DIPs, DIPs a second and milliseconds, 0 for MyGo's */
+    /** the appearance, the accessibility preferences, and the thresholds of touch gestures where the system has its own (Android's ViewConfiguration), in DIPs, DIPs a second and milliseconds, 0 for MyGo's; and what points: Touchscreen, and Mouse, a mouse, a touchpad or a pen */
     fun theme(): ThemeReply
     /** the appearance the app asks for: "light", "dark" or "system" */
     fun setAppearance(c: SetAppearanceCall)
@@ -1470,7 +1626,7 @@ interface HostCalls {
     fun screen(): ScreenReply
     /** a line the app wrote to its standard output or error */
     fun log(c: LogCall)
-    /** the screen's content: a web view, or a surface for native UI */
+    /** the screen's content: a web view, in the data store Store (NewDataStore; 0 for the default one), or a surface for native UI */
     fun createWindow(c: CreateWindowCall): CreateWindowReply
     /** the window's content presented its first frame */
     fun firstFrame(c: FirstFrameCall)
@@ -1527,13 +1683,17 @@ interface HostCalls {
     fun setClipboardText(c: SetClipboardTextCall)
     /** opens a URL in the app the system has for it */
     fun openURL(c: OpenURLCall): OpenURLReply
+    /** the secret, or Pending when reading it asks the user (Prompt the reason): SecretResult answers Req then; Code: 1 canceled, 2 invalidated, 3 unsupported */
     fun secretGet(c: SecretGetCall): SecretGetReply
+    /** Presence: 0 none, 1 the user (biometry or passcode), 2 biometry as enrolled; Code as SecretGet's; Pending when the host stores it off its UI thread: SecretResult answers Req then */
     fun secretSet(c: SecretSetCall): SecretSetReply
     fun secretDelete(c: SecretDeleteCall): SecretDeleteReply
     /** a local notification; NotifyDone answers once the system has it */
     fun notify(c: NotifyCall)
     fun removeNotification(c: RemoveNotificationCall)
     fun removeAllNotifications()
+    /** Go's listeners for NotificationAction Req ran; the host may finish the system's completion handler or broadcast */
+    fun notificationActionDone(c: NotificationActionDoneCall)
     /** keeps the screen on while the app shows */
     fun keepAwake(c: KeepAwakeCall)
     /** keeps the app running a while in the background, for work the user started (Power.KeepRunning): iOS's background task, Android's short foreground service with Reason in its notification; On is false once the last hold is released */
@@ -1577,8 +1737,9 @@ interface HostCalls {
     fun setTextInput(c: SetTextInputCall)
     /** the pointer's shape, for a mouse or a trackpad */
     fun setCursor(c: SetCursorCall)
-    /** the tree of accessible elements changed; Focus names the one with the focus */
+    /** the tree of accessible elements changed; Focus names the one with the focus, and Layout is whether elements came, went or moved, or the focus did, rather than only what they say */
     fun accessibilityChanged(c: AccessibilityChangedCall)
+    /** a text for the screen reader to read out: after what it is reading, or at once with Interrupt, as an alert's */
     fun announce(c: AnnounceCall)
     /** the system's edit menu at a point, with the actions given (cut, copy, paste, selectAll, or custom:<id>:<label>) and the selected plain text when any; TextCommand answers */
     fun showMenu(c: ShowMenuCall)
@@ -1589,7 +1750,7 @@ interface HostCalls {
     /** the system's magnifier of what is at a point */
     fun showMagnifier(c: ShowMagnifierCall)
     fun hideMagnifier(c: HideMagnifierCall)
-    /** the metrics of a font (Android's Paint): ascent and descent, x-height, underline and strikethrough */
+    /** the metrics of a font (Android's Paint): ascent and descent, x-height and cap height, underline and strikethrough */
     fun textMetrics(c: TextMetricsCall): TextMetricsReply
     /** how wide each of Texts is in a font, kerned unless NoKern */
     fun measureText(c: MeasureTextCall): MeasureTextReply
@@ -1621,6 +1782,20 @@ interface HostCalls {
     fun togglePictureInPicture(c: TogglePictureInPictureCall)
     /** the app shows Player's video again: the system may finish restoring it */
     fun pictureInPictureRestored(c: PictureInPictureRestoredCall)
+    /** the count on the app's icon (iOS) or launcher (Android); zero clears it. Not shown unless the person allows badges */
+    fun setAppBadge(c: SetAppBadgeCall)
+    /** a website data store of a session: kept on disk under ID, a UUID, unless Ephemeral; Store numbers it, Error says why there is none */
+    fun newDataStore(c: NewDataStoreCall): NewDataStoreReply
+    /** the end of the app's use of a store, which goes once no web view uses it */
+    fun closeDataStore(c: CloseDataStoreCall)
+    /** the store's cookies as lines of a Set-Cookie header's form (name=value; domain=…; path=…; expires=…; secure; httponly; samesite=…): every cookie, or with URL those a request to it sends */
+    fun listCookies(c: ListCookiesCall)
+    /** a cookie to set, Name=Value with the Attributes of a Set-Cookie header (Path, SameSite, and Domain, Expires, Secure and HttpOnly when set) as a response from URL would; the other fields are what the cookie must be, which a store checks where it parses the attributes itself */
+    fun setCookie(c: SetCookieCall)
+    /** the cookie of Name, Domain and Path to delete, if any; a store that can only set cookies sets Name= with the Attributes, which expire it, as a response from URL */
+    fun deleteCookie(c: DeleteCookieCall)
+    /** the data of Types (platform.SiteData) to delete from the store, whatever its age */
+    fun clearSiteData(c: ClearSiteDataCall)
 }
 
 /** Runs a call on h and encodes its reply, null for a call not waited for. */
@@ -1682,53 +1857,61 @@ fun dispatchCall(h: HostCalls, buf: ByteArray): ByteArray? {
         52 -> h.notify(NotifyCall(r))
         53 -> h.removeNotification(RemoveNotificationCall(r))
         54 -> h.removeAllNotifications()
-        55 -> h.keepAwake(KeepAwakeCall(r))
-        56 -> h.keepRunning(KeepRunningCall(r))
-        57 -> { h.networkStatus().encode(w); return w.toByteArray() }
-        58 -> h.watchNetwork()
-        59 -> { h.battery().encode(w); return w.toByteArray() }
-        60 -> h.setSystemBars(SetSystemBarsCall(r))
-        61 -> h.setOrientations(SetOrientationsCall(r))
-        62 -> h.share(ShareCall(r))
-        63 -> h.saveFile(SaveFileCall(r))
-        64 -> { h.clipboardImage().encode(w); return w.toByteArray() }
-        65 -> h.setClipboardImage(SetClipboardImageCall(r))
-        66 -> h.popupMenu(PopupMenuCall(r))
-        67 -> h.placeNativeMenus(PlaceNativeMenusCall(r))
-        68 -> h.placeNativeQuickInputs(PlaceNativeQuickInputsCall(r))
-        69 -> h.placeNativeTabDocks(PlaceNativeTabDocksCall(r))
-        70 -> h.setBarItems(SetBarItemsCall(r))
-        71 -> h.pluginCall(PluginCallCall(r))
-        72 -> { h.audioOpen(AudioOpenCall(r)).encode(w); return w.toByteArray() }
-        73 -> { h.audioWrite(AudioWriteCall(r)).encode(w); return w.toByteArray() }
-        74 -> { h.audioClose().encode(w); return w.toByteArray() }
-        75 -> h.haptic(HapticCall(r))
-        76 -> h.requestFrame(RequestFrameCall(r))
-        77 -> h.setTextInput(SetTextInputCall(r))
-        78 -> h.setCursor(SetCursorCall(r))
-        79 -> h.accessibilityChanged(AccessibilityChangedCall(r))
-        80 -> h.announce(AnnounceCall(r))
-        81 -> h.showMenu(ShowMenuCall(r))
-        82 -> h.hideMenu(HideMenuCall(r))
-        83 -> h.setBackAvailable(SetBackAvailableCall(r))
-        84 -> h.showMagnifier(ShowMagnifierCall(r))
-        85 -> h.hideMagnifier(HideMagnifierCall(r))
-        86 -> { h.textMetrics(TextMetricsCall(r)).encode(w); return w.toByteArray() }
-        87 -> { h.measureText(MeasureTextCall(r)).encode(w); return w.toByteArray() }
-        88 -> { h.textAdvances(TextAdvancesCall(r)).encode(w); return w.toByteArray() }
-        89 -> { h.measureTextRun(MeasureTextRunCall(r)).encode(w); return w.toByteArray() }
-        90 -> { h.drawText(DrawTextCall(r)).encode(w); return w.toByteArray() }
-        91 -> { h.registerFont(RegisterFontCall(r)).encode(w); return w.toByteArray() }
-        92 -> h.setFrameRate(SetFrameRateCall(r))
-        93 -> h.setTabTitle(SetTabTitleCall(r))
-        94 -> h.presentSheet(PresentSheetCall(r))
-        95 -> h.dismissSheet(DismissSheetCall(r))
-        96 -> h.setSheetDetent(SetSheetDetentCall(r))
-        97 -> h.setTitleScroll(SetTitleScrollCall(r))
-        98 -> h.pictureInPicture(PictureInPictureCall(r))
-        99 -> { h.releasePictureInPicture(ReleasePictureInPictureCall(r)).encode(w); return w.toByteArray() }
-        100 -> h.togglePictureInPicture(TogglePictureInPictureCall(r))
-        101 -> h.pictureInPictureRestored(PictureInPictureRestoredCall(r))
+        55 -> h.notificationActionDone(NotificationActionDoneCall(r))
+        56 -> h.keepAwake(KeepAwakeCall(r))
+        57 -> h.keepRunning(KeepRunningCall(r))
+        58 -> { h.networkStatus().encode(w); return w.toByteArray() }
+        59 -> h.watchNetwork()
+        60 -> { h.battery().encode(w); return w.toByteArray() }
+        61 -> h.setSystemBars(SetSystemBarsCall(r))
+        62 -> h.setOrientations(SetOrientationsCall(r))
+        63 -> h.share(ShareCall(r))
+        64 -> h.saveFile(SaveFileCall(r))
+        65 -> { h.clipboardImage().encode(w); return w.toByteArray() }
+        66 -> h.setClipboardImage(SetClipboardImageCall(r))
+        67 -> h.popupMenu(PopupMenuCall(r))
+        68 -> h.placeNativeMenus(PlaceNativeMenusCall(r))
+        69 -> h.placeNativeQuickInputs(PlaceNativeQuickInputsCall(r))
+        70 -> h.placeNativeTabDocks(PlaceNativeTabDocksCall(r))
+        71 -> h.setBarItems(SetBarItemsCall(r))
+        72 -> h.pluginCall(PluginCallCall(r))
+        73 -> { h.audioOpen(AudioOpenCall(r)).encode(w); return w.toByteArray() }
+        74 -> { h.audioWrite(AudioWriteCall(r)).encode(w); return w.toByteArray() }
+        75 -> { h.audioClose().encode(w); return w.toByteArray() }
+        76 -> h.haptic(HapticCall(r))
+        77 -> h.requestFrame(RequestFrameCall(r))
+        78 -> h.setTextInput(SetTextInputCall(r))
+        79 -> h.setCursor(SetCursorCall(r))
+        80 -> h.accessibilityChanged(AccessibilityChangedCall(r))
+        81 -> h.announce(AnnounceCall(r))
+        82 -> h.showMenu(ShowMenuCall(r))
+        83 -> h.hideMenu(HideMenuCall(r))
+        84 -> h.setBackAvailable(SetBackAvailableCall(r))
+        85 -> h.showMagnifier(ShowMagnifierCall(r))
+        86 -> h.hideMagnifier(HideMagnifierCall(r))
+        87 -> { h.textMetrics(TextMetricsCall(r)).encode(w); return w.toByteArray() }
+        88 -> { h.measureText(MeasureTextCall(r)).encode(w); return w.toByteArray() }
+        89 -> { h.textAdvances(TextAdvancesCall(r)).encode(w); return w.toByteArray() }
+        90 -> { h.measureTextRun(MeasureTextRunCall(r)).encode(w); return w.toByteArray() }
+        91 -> { h.drawText(DrawTextCall(r)).encode(w); return w.toByteArray() }
+        92 -> { h.registerFont(RegisterFontCall(r)).encode(w); return w.toByteArray() }
+        93 -> h.setFrameRate(SetFrameRateCall(r))
+        94 -> h.setTabTitle(SetTabTitleCall(r))
+        95 -> h.presentSheet(PresentSheetCall(r))
+        96 -> h.dismissSheet(DismissSheetCall(r))
+        97 -> h.setSheetDetent(SetSheetDetentCall(r))
+        98 -> h.setTitleScroll(SetTitleScrollCall(r))
+        99 -> h.pictureInPicture(PictureInPictureCall(r))
+        100 -> { h.releasePictureInPicture(ReleasePictureInPictureCall(r)).encode(w); return w.toByteArray() }
+        101 -> h.togglePictureInPicture(TogglePictureInPictureCall(r))
+        102 -> h.pictureInPictureRestored(PictureInPictureRestoredCall(r))
+        103 -> h.setAppBadge(SetAppBadgeCall(r))
+        104 -> { h.newDataStore(NewDataStoreCall(r)).encode(w); return w.toByteArray() }
+        105 -> h.closeDataStore(CloseDataStoreCall(r))
+        106 -> h.listCookies(ListCookiesCall(r))
+        107 -> h.setCookie(SetCookieCall(r))
+        108 -> h.deleteCookie(DeleteCookieCall(r))
+        109 -> h.clearSiteData(ClearSiteDataCall(r))
     }
     return null
 }
@@ -1788,8 +1971,8 @@ object Event {
         w.uvarint(9)
         return w.toByteArray()
     }
-    /** the window's size in DIPs, the scale, and the insets of what covers it: the system's bars, the cutout, the keyboard */
-    @JvmStatic fun resized(id: Long, width: Double, height: Double, scale: Double, safeTop: Double, safeLeft: Double, safeBottom: Double, safeRight: Double, keyboard: Double): ByteArray {
+    /** the window's size in DIPs, the scale, and the insets of what covers it: the system's bars, the cutout, the keyboard; the regions the system reserves, as x, y, width and height in DIPs each: where the screen divides in two (a foldable's fold) and what it occludes (a camera); and the edge the system stands its bars on in a column, "left" or "right", or "" */
+    @JvmStatic fun resized(id: Long, width: Double, height: Double, scale: Double, safeTop: Double, safeLeft: Double, safeBottom: Double, safeRight: Double, keyboard: Double, divisions: DoubleArray, occlusions: DoubleArray, verticalBar: String): ByteArray {
         val w = WireWriter()
         w.uvarint(10)
         w.int(id)
@@ -1801,6 +1984,9 @@ object Event {
         w.float(safeBottom)
         w.float(safeRight)
         w.float(keyboard)
+        w.floats(divisions)
+        w.floats(occlusions)
+        w.string(verticalBar)
         return w.toByteArray()
     }
     /** the system's gesture of going back, as it goes: Phase is "started", "progress" or "cancelled" */
@@ -2057,16 +2243,36 @@ object Event {
         w.string(error)
         return w.toByteArray()
     }
-    @JvmStatic fun notificationClicked(notificationID: String): ByteArray {
+    /** the answer to a SecretGet or SecretSet that was Pending, on any thread */
+    @JvmStatic fun secretResult(req: Long, value: ByteArray, found: Boolean, error: String, code: Long): ByteArray {
         val w = WireWriter()
         w.uvarint(43)
+        w.int(req)
+        w.bytes(value)
+        w.bool(found)
+        w.string(error)
+        w.int(code)
+        return w.toByteArray()
+    }
+    @JvmStatic fun notificationClicked(notificationID: String): ByteArray {
+        val w = WireWriter()
+        w.uvarint(44)
         w.string(notificationID)
+        return w.toByteArray()
+    }
+    /** the user tapped the action Action of a notification, which the host removed; nonzero Req asks Go to answer with NotificationActionDone once the listeners ran */
+    @JvmStatic fun notificationAction(req: Long, notificationID: String, action: String): ByteArray {
+        val w = WireWriter()
+        w.uvarint(45)
+        w.int(req)
+        w.string(notificationID)
+        w.string(action)
         return w.toByteArray()
     }
     /** the display refreshes: draw a frame if one was asked for; Time is the target presentation timestamp in seconds of the host's monotonic clock, or 0 */
     @JvmStatic fun frame(id: Long, time: Double): ByteArray {
         val w = WireWriter()
-        w.uvarint(44)
+        w.uvarint(46)
         w.int(id)
         w.float(time)
         return w.toByteArray()
@@ -2074,7 +2280,7 @@ object Event {
     /** the native surface to draw on (a CAMetalLayer, an ANativeWindow), 0 when gone */
     @JvmStatic fun surfaceChanged(id: Long, handle: Long, width: Double, height: Double, scale: Double, refresh: Double): ByteArray {
         val w = WireWriter()
-        w.uvarint(45)
+        w.uvarint(47)
         w.int(id)
         w.int(handle)
         w.float(width)
@@ -2086,14 +2292,14 @@ object Event {
     /** the native surface goes: the host waits for Go to let go of it */
     @JvmStatic fun surfaceDestroyed(id: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(46)
+        w.uvarint(48)
         w.int(id)
         return w.toByteArray()
     }
-    /** a finger, a pen or a mouse: Phase is "down", "move", "up" or "cancel", Kind "touch", "pen" or "mouse"; Time is seconds of the host's monotonic clock, and pen angles are degrees */
-    @JvmStatic fun touch(id: Long, pointer: Long, phase: String, kind: String, x: Double, y: Double, pressure: Double, buttons: Long, time: Double, tiltX: Long, tiltY: Long, twist: Long): ByteArray {
+    /** a finger, a pen or a mouse: Phase is "down", "move", "up" or "cancel", Kind "touch", "pen" or "mouse"; Buttons has bits for the primary, the secondary and the middle one, Time is seconds of the host's monotonic clock, pen angles are degrees, and Mods is the modifier keys held */
+    @JvmStatic fun touch(id: Long, pointer: Long, phase: String, kind: String, x: Double, y: Double, pressure: Double, buttons: Long, time: Double, tiltX: Long, tiltY: Long, twist: Long, mods: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(47)
+        w.uvarint(49)
         w.int(id)
         w.int(pointer)
         w.string(phase)
@@ -2106,12 +2312,13 @@ object Event {
         w.int(tiltX)
         w.int(tiltY)
         w.int(twist)
+        w.int(mods)
         return w.toByteArray()
     }
-    /** a mouse's or a trackpad's scrolling, in DIPs */
-    @JvmStatic fun scroll(id: Long, x: Double, y: Double, dx: Double, dy: Double, precise: Boolean, phase: String): ByteArray {
+    /** a mouse's or a trackpad's scrolling, in DIPs, with the modifier keys held */
+    @JvmStatic fun scroll(id: Long, x: Double, y: Double, dx: Double, dy: Double, precise: Boolean, phase: String, mods: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(48)
+        w.uvarint(50)
         w.int(id)
         w.float(x)
         w.float(y)
@@ -2119,24 +2326,26 @@ object Event {
         w.float(dy)
         w.bool(precise)
         w.string(phase)
+        w.int(mods)
         return w.toByteArray()
     }
-    /** a hardware keyboard's key: Down, its name (as ui names keys) and the text it types */
-    @JvmStatic fun key(id: Long, down: Boolean, key: String, text: String, mods: Long, repeated: Boolean): ByteArray {
+    /** a hardware keyboard's key: Down, its name (as ui names keys), the text it types, and Code, its place on the keyboard: a USB HID usage on iOS, Linux's evdev code on Android, 0 for none */
+    @JvmStatic fun key(id: Long, down: Boolean, key: String, text: String, mods: Long, repeated: Boolean, code: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(49)
+        w.uvarint(51)
         w.int(id)
         w.bool(down)
         w.string(key)
         w.string(text)
         w.int(mods)
         w.bool(repeated)
+        w.int(code)
         return w.toByteArray()
     }
     /** the keyboard put Text in Start to End of the document, or with no range in place of the marked text or the selection; answers TextStateReply */
     @JvmStatic fun textReplace(id: Long, hasRange: Boolean, start: Long, end: Long, text: String): ByteArray {
         val w = WireWriter()
-        w.uvarint(50)
+        w.uvarint(52)
         w.int(id)
         w.bool(hasRange)
         w.int(start)
@@ -2147,7 +2356,7 @@ object Event {
     /** the input method composes Text over Start to End, or with no range over the marked text or the selection; SelStart and SelEnd are in Text; answers TextStateReply */
     @JvmStatic fun textMark(id: Long, hasRange: Boolean, start: Long, end: Long, text: String, selStart: Long, selEnd: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(51)
+        w.uvarint(53)
         w.int(id)
         w.bool(hasRange)
         w.int(start)
@@ -2160,14 +2369,14 @@ object Event {
     /** the marked text stays as text; answers TextStateReply */
     @JvmStatic fun textUnmark(id: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(52)
+        w.uvarint(54)
         w.int(id)
         return w.toByteArray()
     }
     /** the keyboard deleted Before units before the selection and After after it; answers TextStateReply */
     @JvmStatic fun textDelete(id: Long, before: Long, after: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(53)
+        w.uvarint(55)
         w.int(id)
         w.int(before)
         w.int(after)
@@ -2176,7 +2385,7 @@ object Event {
     /** the keyboard moved the selection; answers TextStateReply */
     @JvmStatic fun textSelect(id: Long, start: Long, end: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(54)
+        w.uvarint(56)
         w.int(id)
         w.int(start)
         w.int(end)
@@ -2185,7 +2394,7 @@ object Event {
     /** an editing action of the keyboard or the edit menu: "newline", "tab", "deleteBackward", "deleteForward", "cut", "copy", "paste", "selectAll", "left", …; answers TextStateReply */
     @JvmStatic fun textCommand(id: Long, command: String): ByteArray {
         val w = WireWriter()
-        w.uvarint(55)
+        w.uvarint(57)
         w.int(id)
         w.string(command)
         return w.toByteArray()
@@ -2193,14 +2402,14 @@ object Event {
     /** the text around the selection, and the selection */
     @JvmStatic fun textState(id: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(56)
+        w.uvarint(58)
         w.int(id)
         return w.toByteArray()
     }
     /** a part of the document outside the text the host has */
     @JvmStatic fun textRange(id: Long, start: Long, end: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(57)
+        w.uvarint(59)
         w.int(id)
         w.int(start)
         w.int(end)
@@ -2209,7 +2418,7 @@ object Event {
     /** where the range is on screen: its first line's rectangle */
     @JvmStatic fun textBounds(id: Long, start: Long, end: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(58)
+        w.uvarint(60)
         w.int(id)
         w.int(start)
         w.int(end)
@@ -2218,7 +2427,7 @@ object Event {
     /** the offset nearest a point of the window */
     @JvmStatic fun textIndexAt(id: Long, x: Double, y: Double): ByteArray {
         val w = WireWriter()
-        w.uvarint(59)
+        w.uvarint(61)
         w.int(id)
         w.float(x)
         w.float(y)
@@ -2227,21 +2436,21 @@ object Event {
     /** the keyboard went away */
     @JvmStatic fun textInputEnded(id: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(60)
+        w.uvarint(62)
         w.int(id)
         return w.toByteArray()
     }
     /** the accessible elements, encoded as Nodes: for each, its ID, parent, role, label, value, hint, frame and actions */
     @JvmStatic fun accessibilityTree(id: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(61)
+        w.uvarint(63)
         w.int(id)
         return w.toByteArray()
     }
-    /** an assistive technology's action on an element: "press", "increment", "decrement", "focus", "scrollForward", … */
+    /** an assistive technology's action on an element: "press", "increment", "decrement", "focus", "scrollIntoView", "scrollDown", … */
     @JvmStatic fun accessibilityAction(id: Long, node: Long, action: String): ByteArray {
         val w = WireWriter()
-        w.uvarint(62)
+        w.uvarint(64)
         w.int(id)
         w.int(node)
         w.string(action)
@@ -2250,14 +2459,14 @@ object Event {
     /** the sheet left the screen: dragged away, tapped outside, back, or DismissSheet */
     @JvmStatic fun sheetDismissed(id: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(63)
+        w.uvarint(65)
         w.int(id)
         return w.toByteArray()
     }
     /** the user moved a sheet to Detents[Index] */
     @JvmStatic fun sheetDetent(id: Long, index: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(64)
+        w.uvarint(66)
         w.int(id)
         w.int(index)
         return w.toByteArray()
@@ -2265,7 +2474,7 @@ object Event {
     /** whether the content of window ID takes a vertical finger drag at (X, Y) in direction DY (> 0 down, < 0 up) */
     @JvmStatic fun scrollsAt(id: Long, x: Double, y: Double, dy: Double): ByteArray {
         val w = WireWriter()
-        w.uvarint(65)
+        w.uvarint(67)
         w.int(id)
         w.float(x)
         w.float(y)
@@ -2275,7 +2484,7 @@ object Event {
     /** Player's video went into or out of picture in picture */
     @JvmStatic fun pictureInPictureChanged(player: Long, active: Boolean): ByteArray {
         val w = WireWriter()
-        w.uvarint(66)
+        w.uvarint(68)
         w.int(player)
         w.bool(active)
         return w.toByteArray()
@@ -2283,14 +2492,14 @@ object Event {
     /** the user asked for Player's video back from picture in picture; the host completes it on PictureInPictureRestored */
     @JvmStatic fun pictureInPictureRestore(player: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(67)
+        w.uvarint(69)
         w.int(player)
         return w.toByteArray()
     }
     /** text or a link shared with the app on Android */
     @JvmStatic fun openShare(text: String, url: String): ByteArray {
         val w = WireWriter()
-        w.uvarint(68)
+        w.uvarint(70)
         w.string(text)
         w.string(url)
         return w.toByteArray()
@@ -2298,7 +2507,7 @@ object Event {
     /** the user tapped the back button of the screen with Key and PreventPop on iOS */
     @JvmStatic fun stackPopAttempt(id: Long, key: String): ByteArray {
         val w = WireWriter()
-        w.uvarint(69)
+        w.uvarint(71)
         w.int(id)
         w.string(key)
         return w.toByteArray()
@@ -2306,7 +2515,7 @@ object Event {
     /** an item of a native pull-down menu button was chosen on the host */
     @JvmStatic fun nativeMenuPicked(id: Long, anchor: Long, item: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(70)
+        w.uvarint(72)
         w.int(id)
         w.int(anchor)
         w.int(item)
@@ -2315,7 +2524,7 @@ object Event {
     /** text was submitted from a native Liquid Glass quick-input capsule */
     @JvmStatic fun nativeQuickInputSubmit(id: Long, anchor: Long, text: String): ByteArray {
         val w = WireWriter()
-        w.uvarint(71)
+        w.uvarint(73)
         w.int(id)
         w.int(anchor)
         w.string(text)
@@ -2324,7 +2533,7 @@ object Event {
     /** a native Liquid Glass quick-input button was long-pressed to open directly */
     @JvmStatic fun nativeQuickInputOpen(id: Long, anchor: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(72)
+        w.uvarint(74)
         w.int(id)
         w.int(anchor)
         return w.toByteArray()
@@ -2332,7 +2541,7 @@ object Event {
     /** a native Liquid Glass quick-input expanded or collapsed */
     @JvmStatic fun nativeQuickInputExpanded(id: Long, anchor: Long, expanded: Boolean): ByteArray {
         val w = WireWriter()
-        w.uvarint(73)
+        w.uvarint(75)
         w.int(id)
         w.int(anchor)
         w.bool(expanded)
@@ -2341,10 +2550,20 @@ object Event {
     /** a tab in a native Liquid Glass tab dock was selected by tap or scrub */
     @JvmStatic fun nativeTabDockSelect(id: Long, anchor: Long, index: Long): ByteArray {
         val w = WireWriter()
-        w.uvarint(74)
+        w.uvarint(76)
         w.int(id)
         w.int(anchor)
         w.int(index)
+        return w.toByteArray()
+    }
+    /** the answer to a call of a website data store: Cookies are ListCookies' lines; Unsupported tells the store cannot do what was asked */
+    @JvmStatic fun siteDataDone(req: Long, cookies: List<String>, error: String, unsupported: Boolean): ByteArray {
+        val w = WireWriter()
+        w.uvarint(77)
+        w.int(req)
+        w.strings(cookies)
+        w.string(error)
+        w.bool(unsupported)
         return w.toByteArray()
     }
 }

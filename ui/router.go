@@ -104,6 +104,20 @@ type Router struct {
 	// Elsewhere, as on desktops and in browsers, it changes nothing.
 	SystemStack bool
 
+	// DisableEdgeSwipe leaves drags from the leading edge to the page,
+	// for example to open a drawer. It turns off only MyGo's swipe back.
+	// The back key, BeginBack and the system's own gestures still work.
+	DisableEdgeSwipe bool
+
+	// BeforeNavigate, when set, is asked before the router goes to another
+	// page, whatever asks for it: Push and the router's other methods,
+	// Links, BackButton and ForwardButton, the keys, a swipe back, the
+	// system's stack (SystemStack) and a browser's own buttons and address
+	// bar. Returning false stays on the page shown. Going to another page
+	// in it, as to a sign-in, which does not ask again, takes the place of
+	// what it was asked about, whatever it returns.
+	BeforeNavigate func(NavigationEvent) bool
+
 	entries []*routeEntry
 	at      int
 	// base numbers entries[0] among all the entries the history had, as
@@ -126,11 +140,38 @@ type Router struct {
 	stacked, stackMoves bool
 	// popChanged wakes the stack when a page adds or removes a PreventPop binding.
 	popChanged *reactive.Signal[struct{}]
+	// moving tracks Transitioning lazily once read.
+	moving *reactive.Signal[bool]
 	// step is the way the latest page change went in the history, which
-	// PageSlide slides by: forward (Push, Forward, ReplaceForward) above 0,
-	// back below, and 0 in place (Replace).
+	// PageSlide slides by. Push, Forward, ReplaceForward and Reset go
+	// forward (above 0), Back goes back (below 0) and Replace stays at 0.
 	step int
+	// asking is set while BeforeNavigate runs.
+	asking bool
 }
+
+// NavigationEvent is where a Router is about to go (Router.BeforeNavigate).
+type NavigationEvent struct {
+	// From and To are the locations of the page shown and of the one asked
+	// for, as "/notes/42?tab=info".
+	From, To string
+	Kind     NavigationKind
+}
+
+// NavigationKind is how a Router goes to a page.
+type NavigationKind uint8
+
+const (
+	// NavigatePush goes to a page after the one shown: Push, a Link, or an
+	// address typed into a browser.
+	NavigatePush NavigationKind = iota
+	// NavigateReplace shows a page in place of the one shown, as Replace,
+	// ReplaceForward, Reset or a browser opening the app at an address.
+	NavigateReplace
+	// NavigateBack and NavigateForward go through the history.
+	NavigateBack
+	NavigateForward
+)
 
 // HistoryMode chooses how a Router uses the browser tab's history.
 type HistoryMode uint8
@@ -163,8 +204,8 @@ const (
 	// PageSlide slides a page in from the right going forward in the
 	// history, whatever the paths, as from "/explore" to "/item/42", and
 	// out to the right going back, as a navigation stack does; a page
-	// replacing another fades in, unless ReplaceForward replaced it, which
-	// slides it in as Push does. Where the desktop asks for less motion,
+	// replacing another fades in with Replace and slides in with
+	// ReplaceForward or Reset. Where the desktop asks for less motion,
 	// they all fade.
 	PageSlide
 	// PageSlideFade goes as PageSlide, but as Android's own activities
@@ -202,20 +243,83 @@ type routeEntry struct {
 	hideTabs   bool
 	preventPop bool
 	title      string
+	// inTab says the browser's history has the entry (tabHistory).
+	inTab bool
+	// restoring is set on entries unmarshaled from JSON until their pages
+	// are first built and their shared layouts rediscovered.
+	restoring bool
 }
 
-const (
-	// maxHistory is how many entries a history holds, and keptPages how
-	// many pages of it besides the one shown keep their elements.
-	maxHistory = 100
-	keptPages  = 10
-)
+// keptPages is how many pages of the history besides the one shown keep
+// their elements.
+const keptPages = 10
 
 // NewRouter returns a router showing the page at path.
 func NewRouter(path string) *Router {
 	r := &Router{}
 	r.Replace(path)
 	return r
+}
+
+// allow asks BeforeNavigate whether to go from the page shown to the one
+// at to: not when it says no, nor once it went to another page itself.
+func (r *Router) allow(to string, kind NavigationKind) bool {
+	if r.BeforeNavigate == nil || r.asking {
+		return true
+	}
+	rev := r.signal().Peek()
+	cur := r.current()
+	from := cur.loc
+	if keep, samePath := r.shared(cur, escapedPathOf(to)); !samePath {
+		r.commitComposition(keep)
+		if r.signal().Peek() != rev {
+			return false
+		}
+	}
+	ev := NavigationEvent{From: from, To: to, Kind: kind}
+	r.asking = true
+	defer func() { r.asking = false }()
+	ok := reactive.Untrack(func() bool { return r.BeforeNavigate(ev) })
+	return ok && r.signal().Peek() == rev
+}
+
+// commitComposition keeps the word an input method composes in a text
+// input of a page that is leaving (those not in keep), as leaving the
+// page would: what is asked about leaving it finds the word in the
+// input's value. The input keeps the focus, for the page may stay. It
+// reports whether a composition was committed.
+func (r *Router) commitComposition(keep []uint64) (committed bool) {
+	for _, v := range r.views {
+		e := v.c.e
+		if v.level > 0 || e.focused == 0 || !e.within(e.focused, v.box.id) {
+			continue
+		}
+		if len(keep) > 0 {
+			if pg := r.pageOf(e, e.focused); pg != nil && slices.Contains(keep, pg.id) {
+				continue
+			}
+		}
+		if ed, ok := e.editor().(interface{ finishComposition() bool }); ok {
+			var did bool
+			e.handle(func() { did = ed.finishComposition() })
+			if did {
+				committed = true
+			}
+		}
+	}
+	return committed
+}
+
+// pageOf returns the innermost page of r containing id, nil if none.
+func (r *Router) pageOf(e *engine, id nodeID) *routePage {
+	for ; id != 0; id = e.n(id).parent {
+		if x := e.ext[id]; x != nil {
+			if pg, ok := x.widget.(*routePage); ok && pg.view.r == r {
+				return pg
+			}
+		}
+	}
+	return nil
 }
 
 // signal returns the signal that changes with the router.
@@ -267,6 +371,9 @@ func (r *Router) pageAt(e *routeEntry, level int) uint64 {
 	for len(e.pages) <= level {
 		r.pages++
 		e.pages = append(e.pages, r.pages)
+		if e.restoring {
+			r.restoreSharing(e, len(e.pages)-1, -1)
+		}
 	}
 	return e.pages[level]
 }
@@ -288,8 +395,8 @@ func (r *Router) resolve(target string) (loc, p string, ok bool) {
 	loc = p
 	if u.RawQuery != "" {
 		query := "?" + u.RawQuery
-		if browserHistory != nil {
-			query = browserHistory.query(r.HistoryMode, query)
+		if h := getBrowserHistory(); h != nil {
+			query = h.query(r.HistoryMode, query)
 		}
 		loc += query
 	}
@@ -338,11 +445,16 @@ func (r *Router) shared(e *routeEntry, p string) ([]uint64, bool) {
 func (r *Router) Push(target string) {
 	cur := r.current()
 	loc, p, ok := r.resolve(target)
-	if !ok || loc == cur.loc {
+	if !ok || loc == cur.loc || !r.allow(loc, NavigatePush) {
 		return
 	}
-	e := &routeEntry{loc: loc}
+	e := &routeEntry{loc: loc, restoring: cur.restoring}
 	e.pages, _ = r.shared(cur, p)
+	r.add(e)
+}
+
+// add shows entry e after the one shown, forgetting those after it.
+func (r *Router) add(e *routeEntry) {
 	r.entries = append(r.entries[:r.at+1], e)
 	if n := len(r.entries) - maxHistory; n > 0 {
 		r.entries = r.entries[n:]
@@ -351,8 +463,8 @@ func (r *Router) Push(target string) {
 	r.at = len(r.entries) - 1
 	r.step = 1
 	r.changed()
-	if browserHistory != nil {
-		browserHistory.pushed(r)
+	if h := getBrowserHistory(); h != nil {
+		h.moved(r)
 	}
 }
 
@@ -369,13 +481,14 @@ func (r *Router) ReplaceForward(target string) { r.replace(target, 1) }
 
 func (r *Router) replace(target string, step int) {
 	loc, p, ok := r.resolve(target)
-	if !ok || len(r.entries) > 0 && r.entries[r.at].loc == loc {
+	if !ok || len(r.entries) > 0 && r.entries[r.at].loc == loc || !r.allow(loc, NavigateReplace) {
 		return
 	}
 	e := &routeEntry{loc: loc}
 	if len(r.entries) == 0 {
 		r.entries = []*routeEntry{e}
 	} else {
+		e.restoring = r.entries[r.at].restoring
 		var samePath bool
 		e.pages, samePath = r.shared(r.entries[r.at], p)
 		if samePath {
@@ -386,8 +499,42 @@ func (r *Router) replace(target string, step int) {
 	}
 	r.step = step
 	r.changed()
-	if browserHistory != nil {
-		browserHistory.replaced(r)
+	if h := getBrowserHistory(); h != nil {
+		h.moved(r)
+	}
+}
+
+// Reset shows target as ReplaceForward does and forgets the router's
+// entries before and after it, even when target is the location shown.
+// In a browser the tab keeps its other entries.
+func (r *Router) Reset(target string) {
+	loc, p, ok := r.resolve(target)
+	if !ok {
+		return
+	}
+	cur := r.current()
+	e := cur
+	if loc == cur.loc {
+		if len(r.entries) == 1 {
+			return
+		}
+	} else {
+		if !r.allow(loc, NavigateReplace) {
+			return
+		}
+		e = &routeEntry{loc: loc}
+		var samePath bool
+		e.pages, samePath = r.shared(cur, p)
+		if !samePath {
+			r.step = 1
+		}
+	}
+	// Keep the number of the current entry in the browser tab.
+	r.base += r.at
+	r.entries, r.at = []*routeEntry{e}, 0
+	r.changed()
+	if h := getBrowserHistory(); h != nil {
+		h.moved(r)
 	}
 }
 
@@ -398,16 +545,63 @@ func (r *Router) Back() { r.Go(-1) }
 // prevents it (Route.PreventPop): the page shown, if it does, hears of the
 // attempt.
 func (r *Router) userBack(n int) {
+	if r.at > 0 && n > 0 {
+		cur := r.current()
+		at := max(0, r.at-n)
+		shared, samePath := r.shared(cur, escapedPathOf(r.entries[at].loc))
+		if !samePath || r.hasPreventPop(n) {
+			var keep []uint64
+			for _, id := range shared {
+				if pg := r.live[id]; pg == nil || pg.preventPop.current() == nil {
+					keep = append(keep, id)
+				}
+			}
+			rev := r.signal().Peek()
+			if r.commitComposition(keep) {
+				// PreventPop's bindings follow the value.
+				reactive.Flush()
+				if r.signal().Peek() != rev {
+					r.giveUpPeek()
+					return
+				}
+			}
+		}
+	}
 	if cur := r.current(); r.at > 0 && r.prevents(cur) {
 		r.popAttempt()
+		r.giveUpPeek()
 		return
 	}
 	for i := r.at - 1; i > max(0, r.at-n); i-- {
 		if r.prevents(r.entries[i]) {
+			r.giveUpPeek()
 			return
 		}
 	}
 	r.Go(-n)
+}
+
+// hasPreventPop reports whether any live page being popped by userBack(n)
+// has a PreventPop binding.
+func (r *Router) hasPreventPop(n int) bool {
+	for i := r.at; i > max(0, r.at-n); i-- {
+		for _, id := range r.entries[i].pages {
+			if pg := r.live[id]; pg != nil && pg.preventPop.current() != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// giveUpPeek slides back any back gesture whose previewed entry is not the
+// one now shown.
+func (r *Router) giveUpPeek() {
+	for _, v := range r.views {
+		if v.giveUp != nil && v.peek.entry != r.entries[r.at] {
+			v.giveUp()
+		}
+	}
 }
 
 // preventingPop returns the innermost page that prevents a pop of e and
@@ -435,6 +629,7 @@ func (r *Router) prevents(e *routeEntry) bool {
 // prevents that.
 func (r *Router) popAttempt() {
 	if pg, _ := r.preventingPop(r.current(), (*reactive.Signal[bool]).Peek); pg != nil {
+		r.commitComposition(nil)
 		if fn := pg.onPopAttempt.current(); fn != nil {
 			fn()
 		}
@@ -449,24 +644,73 @@ func (r *Router) Forward() { r.Go(1) }
 func (r *Router) Go(n int) {
 	r.current()
 	at := max(0, min(r.at+n, len(r.entries)-1))
-	if at != r.at {
-		r.step = at - r.at
-		if browserHistory != nil {
-			browserHistory.went(r, at-r.at)
-		}
-		r.at = at
-		r.changed()
+	if at == r.at {
+		return
+	}
+	kind := NavigateBack
+	if at > r.at {
+		kind = NavigateForward
+	}
+	if !r.allow(r.entries[at].loc, kind) {
+		// A gesture that asked to go back slides its page back, unless
+		// BeforeNavigate went to the page it shows: it goes on from there.
+		r.giveUpPeek()
+		return
+	}
+	r.step = at - r.at
+	r.at = at
+	r.changed()
+	if h := getBrowserHistory(); h != nil {
+		h.moved(r)
 	}
 }
 
-// browserHistory is the browser tab's history, which the first router of
-// a page in a browser follows (router_js.go), nil elsewhere.
-var browserHistory interface {
+// History returns a copy of the locations up to and including the current
+// entry, oldest first. Forward entries are excluded. To persist complete
+// navigation, including its current index, marshal the Router itself as JSON.
+func (r *Router) History() []string {
+	r.track()
+	r.current()
+	h := make([]string, r.at+1)
+	for i := range h {
+		h[i] = r.entries[i].loc
+	}
+	return h
+}
+
+// Transitioning reports whether any view of the router has a page
+// transition or back gesture in progress. It is read as a signal is:
+// a binding reading it follows transitions and gestures as they start
+// and end.
+func (r *Router) Transitioning() bool {
+	if r.moving == nil {
+		r.moving = reactive.NewSignal(r.isTransitioning()).OwnedWrite()
+	}
+	return r.moving.Get()
+}
+
+func (r *Router) isTransitioning() bool {
+	for _, v := range r.views {
+		if v.moving != [2]*routePage{} || v.peek != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Router) syncTransitioning() {
+	if r.moving != nil {
+		r.moving.Set(r.isTransitioning())
+	}
+}
+
+// browserHistoryStore is the browser tab's history, which the first router
+// of a page in a browser follows (router_js.go), nil elsewhere.
+type browserHistoryStore interface {
 	query(mode HistoryMode, query string) string
 	claim(r *Router, e *engine)
-	pushed(r *Router)
-	replaced(r *Router)
-	went(r *Router, n int)
+	// moved has the tab's history follow r's, which changed.
+	moved(r *Router)
 }
 
 // CanGoBack reports whether there is a page to go back to, and
@@ -581,6 +825,7 @@ type Route struct {
 	router *Router
 	page   *routePage
 	view   *routeView
+	entry  *routeEntry
 	level  int
 	// segments are the parts of the path, unescaped, from part offset of
 	// the whole path for the pages of a Route.View. params are what the
@@ -712,8 +957,9 @@ func (r *Route) HideTabs[V BoolValue](v V) {
 // signal or memo giving one. Router.Back and the router's other methods
 // still leave the page, as an app does once the user agrees. On iOS,
 // UIKit's swipe back in the system's stack is off meanwhile, calling
-// nothing. A browser's own Back button cannot be prevented, and the first
-// page has nothing to go back to.
+// nothing. A browser's own Back button leaves the page, which
+// Router.BeforeNavigate can refuse, and the first page has nothing to go
+// back to.
 func (r *Route) PreventPop[V BoolValue](v V) {
 	on := reactive.NewSignal(false).OwnedWrite()
 	bindBool(v, on.Set)
@@ -766,7 +1012,7 @@ func (r *Router) InSystemStack() bool {
 		return true
 	}
 	e := here().e
-	return e != nil && e.touch != nil && e.touch.canStack()
+	return e != nil && e.touch != nil && canStack(e)
 }
 
 // routeView shows the pages at a level: the router's, or those inside a
@@ -795,11 +1041,12 @@ type routeView struct {
 	// peek is the page before, which a gesture going back shows under the
 	// page shown, taken peekX of the way back (router_swipe.go), peekVel
 	// its normalized release speed (width fractions per second), and
-	// unpeek ends it, nil without one.
+	// unpeek ends it and giveUp slides it back, nil without one.
 	peek    *pagePeek
 	peekX   float32
 	peekVel float32
 	unpeek  func(reset bool)
+	giveUp  func()
 }
 
 // routePage is a page a view made: its element, what owns its bindings,
@@ -846,17 +1093,18 @@ func pageStyle() style.Attr {
 func (r *Router) View(fn func(r *Route)) Element {
 	c := cur()
 	linkNavigate, pageHolds = routeLink, routePageHolds
-	startPagePeek = (*routeView).peekStart
+	routerSwipes = attachRouterSwipe
 	box := Column().baseStyle(pageStyle())
-	if browserHistory != nil {
-		browserHistory.claim(r, c.e)
+	if h := getBrowserHistory(); h != nil {
+		h.claim(r, c.e)
 	}
 	r.keys(c)
 	newRouteView(c, r, box, nil, fn)
 	if c.e.touch != nil {
 		// Fingers take the pages back, and phones show them as the
 		// system's stack.
-		c.e.touch.router(r)
+		attachRouterSwipe(c.e)
+		attachRouterStack(c.e, r)
 	}
 	return box
 }
@@ -892,6 +1140,9 @@ func (r *Route) View(fn func(r *Route)) Element {
 		rt.layouts = map[uint64]int{}
 	}
 	rt.layouts[r.page.id] = r.offset + r.rest
+	if r.entry != nil && r.entry.restoring {
+		rt.restoreSharing(r.entry, r.level, r.offset+r.rest)
+	}
 	box := Column().baseStyle(pageStyle())
 	newRouteView(c, rt, box, r, fn)
 	return box
@@ -935,6 +1186,9 @@ func (v *routeView) showPage(parentActive bool) {
 	r, e := v.r, v.c.e
 	cur := r.current()
 	if !parentActive {
+		if v.unpeek != nil {
+			v.unpeek(true)
+		}
 		if old := v.pages[v.shown]; old != nil {
 			v.deactivate(old)
 		}
@@ -944,6 +1198,15 @@ func (v *routeView) showPage(parentActive bool) {
 	if pg := v.pages[id]; pg != nil && id == v.shown {
 		pg.active.Set(true)
 		pg.loc.Set(cur.loc)
+		if _, isLayout := r.layouts[id]; !isLayout {
+			cur.restoring = false
+		}
+		if v.unpeek != nil && (v.peek == nil || r.at == 0 || v.peek.entry != r.entries[r.at-1]) {
+			v.unpeek(true)
+		}
+		if v.peek == nil && len(v.pages) > 1 {
+			v.keep()
+		}
 		return
 	}
 	old := v.pages[v.shown]
@@ -963,7 +1226,7 @@ func (v *routeView) showPage(parentActive bool) {
 		}
 		v.unpeek(swiped < 0)
 	}
-	v.done()
+	v.clearTransition()
 	from := ""
 	if old != nil {
 		from = old.loc.Peek()
@@ -972,6 +1235,9 @@ func (v *routeView) showPage(parentActive bool) {
 		v.deactivate(old)
 	}
 	pg := v.show(id, cur, true)
+	if _, isLayout := r.layouts[id]; !isLayout {
+		cur.restoring = false
+	}
 	if old != nil && !v.transition(old, pg, from, cur.loc, swiped) {
 		old.hide()
 		if swiped >= 0 {
@@ -983,6 +1249,7 @@ func (v *routeView) showPage(parentActive bool) {
 			v.stage.baseStyle(pageStyle())
 		}
 	}
+	r.syncTransitioning()
 	v.shown = id
 	v.keep()
 	if old == nil {
@@ -1043,7 +1310,7 @@ func (v *routeView) make(id uint64, cur *routeEntry, active bool) *routePage {
 		loc:    reactive.NewSignal(cur.loc).OwnedWrite(),
 		title:  reactive.NewSignal("").OwnedWrite(),
 		active: reactive.NewSignal(active).OwnedWrite()}
-	route := &Route{router: r, page: pg, view: v, level: v.level, rest: -1}
+	route := &Route{router: r, page: pg, view: v, entry: cur, level: v.level, rest: -1}
 	if p := v.parent; p != nil {
 		route.offset = p.offset + p.rest
 		route.base = append(slices.Clip(p.base), p.params...)
@@ -1060,6 +1327,7 @@ func (v *routeView) make(id uint64, cur *routeEntry, active bool) *routePage {
 		c.in(v.stage.id, 0, func() {
 			pg.frame = Column().baseStyle(pageStyle())
 			e.x(pg.frame.id).widget = pg
+			e.n(pg.frame.id).grp |= groupBoundary
 			pg.frame.Children(func() {
 				// The page takes the focus, from a press on it as from
 				// going to it, without a ring; Tab goes into it, past it.
@@ -1249,6 +1517,11 @@ func (v *routeView) slide() (upper, lower cstyle, at func(cstyle, float32) cstyl
 // done ends the transition going on, if any: the page going away hides,
 // and the one shown stands in the stage as it did before.
 func (v *routeView) done() {
+	v.clearTransition()
+	v.r.syncTransitioning()
+}
+
+func (v *routeView) clearTransition() {
 	if v.watch != nil {
 		v.watch.Stop()
 		v.watch = nil
@@ -1264,6 +1537,7 @@ func (v *routeView) done() {
 		}
 		if i == 0 {
 			e.inertRoots = slices.DeleteFunc(e.inertRoots, func(id nodeID) bool { return id == pg.frame.id })
+			e.hitDirty = true
 		}
 		if !pg.frame.Valid() {
 			continue
@@ -1319,17 +1593,17 @@ func (v *routeView) tab(pg *routePage, k KeyEvent) bool {
 	if k.Key != KeyTab || k.Mods&^Shift != 0 || e.focused != pg.el.id {
 		return false
 	}
-	order, start, _ := e.tabOrder(pg.el.id)
-	if len(order) == 0 {
+	order, start, _, ok := e.focusOrderSpan(pg.el.id)
+	if !ok || len(order) == 0 {
 		return true
 	}
+	back := k.Mods&Shift != 0
 	to := start // the first inside, or after it
-	if k.Mods&Shift != 0 {
+	if back {
 		to = start - 1
 	}
 	to = (to + len(order)) % len(order)
-	e.setFocus(order[to], true)
-	e.reveal(order[to])
+	e.focusTab(order[to], back)
 	return true
 }
 
@@ -1410,6 +1684,7 @@ func (v *routeView) drop(pg *routePage) {
 		e.setSlideLayer(pg.frame.id, false, false)
 		// Inert while it went, its id is another's once it is gone.
 		e.inertRoots = slices.DeleteFunc(e.inertRoots, func(id nodeID) bool { return id == pg.frame.id })
+		e.hitDirty = true
 		e.remove(pg.frame.id)
 	}
 	delete(v.pages, pg.id)
@@ -1423,23 +1698,31 @@ func (v *routeView) drop(pg *routePage) {
 // keys goes back and forward with the keys that do, anywhere in the
 // window but in an element that takes them.
 func (r *Router) keys(c *Context) {
-	back, forward := [2]Key{KeyBack, KeyLeft}, [2]Key{KeyForward, KeyRight}
-	mods := Alt
-	if c.Direction() == RightToLeft {
-		// Alt and the arrow pointing back, as the Back button's: Right
-		// right to left, as in browsers.
-		back[1], forward[1] = KeyRight, KeyLeft
-	}
-	if platform.MacKeys {
-		back[1], forward[1], mods = KeyBracketLeft, KeyBracketRight, Super
-	}
 	goBack := func() { r.userBack(1) }
 	// Back only while there is a page to go back to: on Android, a back
 	// nothing takes leaves the app.
-	shortcutWhen(c, 0, back[0], func() bool { return r.at > 0 }, goBack).router = r
-	Shortcut(mods, back[1], goBack)
-	Shortcut(0, forward[0], r.Forward)
-	Shortcut(mods, forward[1], r.Forward)
+	shortcutWhen(c, 0, KeyBack, func() bool { return r.at > 0 }, goBack).router = r
+	Shortcut(0, KeyForward, r.Forward)
+	if platform.MacKeys {
+		Shortcut(Super, KeyBracketLeft, goBack)
+		Shortcut(Super, KeyBracketRight, r.Forward)
+		return
+	}
+	// Alt and the arrow pointing back, as the Back button's: Right
+	// right to left, as in browsers. Asked as the key is pressed: the
+	// app's language can turn the window under the router.
+	at := c.e.kept(c.parent)
+	arrow := func(key Key, backRTL bool) {
+		Shortcut(Alt, key, func() {
+			if c.e.rtlAt(at) == backRTL {
+				goBack()
+			} else {
+				r.Forward()
+			}
+		})
+	}
+	arrow(KeyLeft, false)
+	arrow(KeyRight, true)
 }
 
 // linkNavigate goes to url in the router whose page holds the link id, and

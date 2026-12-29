@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/egoist/mygo/internal/l10n"
 	sa "github.com/egoist/mygo/internal/styleattr"
 	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/style"
@@ -12,8 +13,8 @@ import (
 
 // EditorOptions configure an Editor.
 type EditorOptions struct {
-	// Label names the editor to assistive technology; "Rich text" when
-	// empty.
+	// Label names the editor to assistive technology; "Rich text", in the
+	// window's language, when empty.
 	Label string
 	// Placeholder shows while the text is empty.
 	Placeholder string
@@ -126,6 +127,8 @@ type editor struct {
 	look    look
 	lookGen uint32
 	theme   *ui.Theme
+	// textGen is the text system's generation the text is laid out in.
+	textGen uint64
 
 	// text is the text shown, of the document's version; ids are its
 	// paragraphs' ids in order, and where finds a paragraph by its id.
@@ -190,9 +193,11 @@ type editor struct {
 	rowsGen *ui.Signal[int]
 
 	// The caret's blink: blinkOn says it shows, blinkCancel stops the
-	// timer of the next turn; active says the window is drawn active.
+	// timer of the next turn, blinkSince is when it started blinking, for
+	// blinkFor; active says the window is drawn active.
 	blinkOn     bool
 	blinkCancel func()
+	blinkSince  time.Time
 	active      ui.Reader[bool]
 
 	// While a drag selecting holds the pointer past the editor's top or
@@ -294,11 +299,12 @@ func build(c *ui.Context, doc *Document, options []EditorOptions, styled bool) u
 		ed.padY = 2*th.Padding[1] + 2*editorBorder
 	}
 	el.BaseStyle(st)
-	label := ed.opts.Label
-	if label == "" {
-		label = "Rich text"
+	if ed.opts.Label != "" {
+		el.Label(ed.opts.Label)
+	} else {
+		el.Label(func() string { return l10n.In(c.Locale()).RichText() })
 	}
-	el.Role(ui.RoleTextField).Label(label).Access(ed.access)
+	el.Role(ui.RoleTextField).Multiline(true).AccessText(ed.access)
 	// A read-only editor is a client too, which input methods leave
 	// (ReadOnly), for the Edit menu's Copy and Select All.
 	el.TextInputClient(ed)
@@ -388,14 +394,17 @@ func (ed *editor) heldLine() (int, float32, bool) {
 	return i, pv.above + y, true
 }
 
-// setLook sets how the text looks, from the editor's options and the
-// window's theme, and reports whether it changed.
+// setLook sets how the text looks, from the editor's options, the
+// window's theme and the text system's fonts, and reports whether it
+// changed.
 func (ed *editor) setLook() bool {
 	t := ed.c.Theme()
-	if t == ed.theme && ed.lookGen != 0 {
+	textGen := ed.ts.Generation()
+	if t == ed.theme && textGen == ed.textGen && ed.lookGen != 0 {
 		return false
 	}
-	ed.theme = t
+	fonts := textGen != ed.textGen
+	ed.theme, ed.textGen = t, textGen
 	family, size := ed.opts.Font, ed.opts.FontSize
 	if family == "" {
 		family = t.Font
@@ -409,7 +418,7 @@ func (ed *editor) setLook() bool {
 	def := defaultTheme()
 	th := resolve(ed.opts.Theme, &def)
 	lk := look{Theme: th, family: family, size: size, lineH: ed.opts.LineHeight, indent: size * th.Indent, tags: ed.opts.TagStyle}
-	if ed.lookGen != 0 && lk.family == ed.look.family && lk.size == ed.look.size {
+	if !fonts && ed.lookGen != 0 && lk.family == ed.look.family && lk.size == ed.look.size {
 		return false
 	}
 	ed.look = lk
@@ -554,14 +563,15 @@ func (ed *editor) sync() {
 		old := ed.text
 		c, _, ok := d.since(ed.version)
 		ed.text, ed.version = d.text, d.version
-		same := ok && old.ParagraphCount() == ed.text.ParagraphCount() && len(ed.ids) == ed.text.ParagraphCount()
+		oldRows := ed.items.Peek()
+		same := ok && old.ParagraphCount() == ed.text.ParagraphCount() && len(oldRows) == ed.text.ParagraphCount()
 		if same {
 			// The paragraphs the change touched keep their ids, and their
 			// rows: only those laid out anew.
 			pa, pz := ed.text.paraAt(c.start), ed.text.paraAt(c.newEnd)
 			seqEach(ed.text.seq(), pa, func(i int, p *richPara) bool {
-				x := ed.ids[i]
-				if x != p.id || (blockAttachment(p) != nil) != ed.isBlock(x) {
+				oldRow := oldRows[i]
+				if oldRow.id != p.id || (blockAttachment(p) != nil) != ed.isBlock(oldRow) {
 					same = false
 				}
 				return same && i < pz
@@ -625,17 +635,13 @@ func (ed *editor) caretHeld(i int) bool {
 	return top >= eb.Y && top+h <= eb.Y+eb.H
 }
 
-// isBlock reports whether the row of paragraph id shows an element.
-func (ed *editor) isBlock(id uint64) bool {
-	if pv := ed.rows[id]; pv != nil {
+// isBlock reports whether the old row shows an element. A mounted row
+// reports what it actually built; an unmounted row has only its saved key.
+func (ed *editor) isBlock(k rowKey) bool {
+	if pv := ed.rows[k.id]; pv != nil {
 		return pv.block
 	}
-	for _, k := range ed.items.Peek() {
-		if k.id == id {
-			return k.block
-		}
-	}
-	return false
+	return k.block
 }
 
 // refresh lays out anew the rows whose paragraphs changed, paints those

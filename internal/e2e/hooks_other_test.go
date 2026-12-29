@@ -1,4 +1,4 @@
-//go:build !(darwin && !ios) && !(linux && !android && (amd64 || arm64)) && !(windows && (amd64 || arm64)) && !js
+//go:build !(darwin && !ios) && !(linux && !android && (amd64 || arm64 || loong64)) && !(windows && (amd64 || arm64)) && !js
 
 package e2e
 
@@ -182,12 +182,15 @@ func endSheetButton(*mygo.Window, int) bool               { return false }
 func panelStyles(*mygo.Window) (bool, bool, bool, bool) { return false, false, false, false }
 
 func throttlingOff(*mygo.Window, bool) (bool, int)                   { return false, 0 }
+func highRefreshRate(*mygo.Window, int) (bool, bool)                 { return false, false }
 func mockCapture(*mygo.Window) bool                                  { return false }
 func pageGestures(*mygo.Window, int) (bool, bool, bool)              { return false, false, false }
 func pinchPage(*mygo.Window, int, float64, float64, ...float64) bool { return false }
 
 // Right-clicking a page and reading the menu it opens are not hooked here.
 const pageMenusHooked = false
+
+const pageMenusDownload = false
 
 func rightClickPage(*mygo.Window, float64, float64) bool { return false }
 func pageMenu() ([]string, bool)                         { return nil, false }
@@ -222,3 +225,7 @@ func pointerOnContent(*mygo.Window, float64, float64) {}
 
 // accessCan reports whether assistive technology can do an action.
 func accessCan(string) bool { return false }
+
+// newScreenSampler: only Windows reads the screen over native UI without
+// the main thread.
+func newScreenSampler(*mygo.Window) pixelReader { return nil }

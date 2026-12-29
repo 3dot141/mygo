@@ -22,6 +22,7 @@ const surfaceClass = "MyGoSurface"
 var (
 	imm32 = systemDLL("imm32.dll")
 
+	procGetCapture            = user32.NewProc("GetCapture")
 	procSetCapture            = user32.NewProc("SetCapture")
 	procSetCursor             = user32.NewProc("SetCursor")
 	procBeginPaint            = user32.NewProc("BeginPaint")
@@ -163,7 +164,7 @@ type surface struct {
 	imeASCII      bool
 
 	// touch follows the fingers on the surface (fingerMessage).
-	touch platform.TouchGesture
+	touch touchTracker
 	// canceledUp tells that the system took the press of the pen or the
 	// finger (cancelPress): the mouse button's release that follows is
 	// its, and goes nowhere.
@@ -174,6 +175,10 @@ type surface struct {
 
 	// capture gives the content every key pressed first (CaptureKeys).
 	capture bool
+	// captured is the key that went down last while capture was on, until
+	// it goes up: a shortcut recorder stops capturing at the press it
+	// records, whose repeats and release are not the window's either.
+	captured uintptr
 	// keyTaken tells that the content took the key down, whose
 	// WM_SYSCHAR then opens no menu.
 	keyTaken bool
@@ -195,9 +200,10 @@ type surface struct {
 	dropTarget uintptr // IDropTarget
 	// dm takes a precision touchpad's scrolling (dmanip.go); nil where
 	// DirectManipulation is missing.
-	dm         *dmViewport
-	access     *uiaTree
-	dragSource *oleDragSource
+	dm                 *dmViewport
+	access             *uiaTree
+	accessFocusPending bool
+	dragSource         *oleDragSource
 
 	// comp shows the frames drawn in memory in a window without a
 	// redirection bitmap, where GDI cannot (compositor.go); nil while none
@@ -240,11 +246,16 @@ type surface struct {
 	// (webview_embed.go): placed are where the content shows them, and
 	// stacked those shown, in the order of their visuals. webHover is the
 	// web view under the pointer, and webCapture the one a press went to,
-	// which gets the mouse until the buttons are let go.
+	// which gets the mouse until the buttons are let go. webDPI, webW and
+	// webH are the client area the web views' visuals were placed at, whose
+	// change a resizing stretches them by.
 	layer                *webLayer
 	placed               []platform.WebViewPlacement
 	stacked              []*window
 	webHover, webCapture *window
+	webDPI               int
+	webW, webH           int32
+	webStretched         bool
 }
 
 func registerSurfaceClass() {
@@ -398,27 +409,21 @@ func (s *surface) showing() {
 
 // reveal shows the window, cloaked until a frame of the content showed in
 // it, after the WM_PAINT that drew one, or, for a window that drew its
-// first frame while hidden, the first since it is visible. Should DWM show
-// the window a refresh before the frame presented, it shows the window's
-// own pixels under the surface, which hold the content's background
-// (fillUnder): drawn nowhere while the window was hidden, they are drawn
-// now. A window whose frames show through DirectComposition has no such
-// pixels: there DWM would show nothing, black, for a refresh or more, as
-// the frame reaches it after the window (#1591), so it stays cloaked until
-// DWM composed what was presented (awaitComposition), waited for on
-// another goroutine, as DwmFlush may wait on the main thread until
-// something else on the screen changes.
+// first frame while hidden, the first since it is visible. A frame reaches
+// DWM a refresh or more after the window, whether it was presented (#1591)
+// or painted with GDI (#3746), and DWM would show the window's own pixels
+// until then, its background, or black where it has none. So the window
+// stays cloaked until DWM composed what was drawn (awaitComposition),
+// waited for on another goroutine, as DwmFlush may wait on the main thread
+// until something else on the screen changes. The window's pixels under
+// the surface, drawn nowhere while it was hidden, are drawn now
+// (fillUnder).
 func (s *surface) reveal() {
-	if !s.viaComposition() {
-		s.fillUnder()
-		procGdiFlush.Call()
-		s.uncloak()
-		return
-	}
 	if s.revealing {
 		return
 	}
 	s.revealing = true
+	s.fillUnder()
 	b, wait := s.w.b, awaitComposition
 	go func() {
 		wait()
@@ -471,7 +476,11 @@ var awaitComposition = func() {
 // was drawn, to show that frame as Windows shows it, and returns what to do
 // once it is shown. The window uncloaks before it shows, as DWM plays its
 // open animation only for a window that is not cloaked as it shows: one
-// uncloaked later pops in (#3634). A frame of the GPU renderer is in the
+// uncloaked later pops in (#3634). The animation fades the window in, and
+// by the time anything of it can be seen its frame reached DWM. Where the
+// user turned the system's window animations off, there is none to keep,
+// and the window would show without its frame for a refresh or more: it
+// shows cloaked, and uncloaks once DWM composed the frame (reveal). A frame of the GPU renderer is in the
 // swap chain, which shows as the window does, over its own pixels, which
 // hold the content's background once it shows (fillUnder). A frame drawn
 // in memory, as the first may be while the GPU renderer's device is made
@@ -481,11 +490,32 @@ var awaitComposition = func() {
 // frame (hiddenPix) is painted into the window as it becomes visible,
 // within ShowWindow (paintHidden).
 func (s *surface) showDrawn() (shown func()) {
+	if !windowsAnimate() {
+		return func() {
+			s.paintHidden()
+			if s.cloaked && s.w.IsVisible() {
+				s.reveal()
+			}
+		}
+	}
 	s.uncloak()
 	if s.pixels {
 		return s.paintHidden
 	}
 	return s.fillUnder
+}
+
+// windowsAnimate reports whether DWM animates windows as they open: the
+// system's setting "Animate windows when minimizing and maximizing". Tests
+// replace it.
+var windowsAnimate = func() bool {
+	const spiGetAnimation = 0x0048
+	info := struct {
+		size    uint32
+		animate int32
+	}{size: 8} // ANIMATIONINFO
+	r, _, _ := procSystemParametersInfoW.Call(spiGetAnimation, uintptr(info.size), uintptr(unsafe.Pointer(&info)), 0)
+	return r == 0 || info.animate != 0
 }
 
 // paintHidden paints into the window, now visible, the last frame drawn in
@@ -747,32 +777,94 @@ func (s *surface) PresentPixels(pix []byte, stride, width, height int) {
 }
 
 // setDIBits copies a frame drawn in memory into the surface's DC dc.
+//
+// GDI takes no pixels from memory reserved in more than one piece: it draws
+// no lines, without an error. Go's heap is, every 4 MB on Windows, so a
+// frame there, as one held while the window was hidden (hiddenPix), may
+// cross two pieces, the more likely the larger it is, and the window showed
+// blank until the GPU renderer's first frame (#3746). The rasterizer's own
+// are not in the heap. A frame GDI refuses is drawn from a DIB section.
 func (s *surface) setDIBits(dc uintptr, pix []byte, stride, width, height int) {
-	bi := bitmapInfoHeader{Width: int32(stride / 4), Height: -int32(height), Planes: 1, BitCount: 32}
-	bi.Size = uint32(unsafe.Sizeof(bi))
-	lines, _, _ := procSetDIBitsToDevice.Call(dc, 0, 0, uintptr(width), uintptr(height), 0, 0, 0, uintptr(height),
-		uintptr(unsafe.Pointer(&pix[0])), uintptr(unsafe.Pointer(&bi)), 0)
-	if lines == 0 && !s.gdiFailed {
+	if setDIBitsToDevice(dc, unsafe.Pointer(&pix[0]), stride, width, height) {
+		return
+	}
+	if b := newBitmap(dc, int32(width), int32(height)); b != nil {
+		defer b.free()
+		for y := range height {
+			copy(b.px[y*width:(y+1)*width], unsafe.Slice((*uint32)(unsafe.Pointer(&pix[y*stride])), width))
+		}
+		if setDIBitsToDevice(dc, unsafe.Pointer(&b.px[0]), 4*width, width, height) {
+			return
+		}
+	}
+	if !s.gdiFailed {
 		s.gdiFailed = true
 		log.Printf("mygo: native UI shows nothing: SetDIBitsToDevice drew no lines of a %dx%d frame", width, height)
 	}
 }
 
+// setDIBitsToDevice draws the pixels at pix into dc, and reports whether GDI
+// did.
+func setDIBitsToDevice(dc uintptr, pix unsafe.Pointer, stride, width, height int) bool {
+	bi := bitmapInfoHeader{Width: int32(stride / 4), Height: -int32(height), Planes: 1, BitCount: 32}
+	bi.Size = uint32(unsafe.Sizeof(bi))
+	lines, _, _ := procSetDIBitsToDevice.Call(dc, 0, 0, uintptr(width), uintptr(height), 0, 0, 0, uintptr(height),
+		uintptr(pix), uintptr(unsafe.Pointer(&bi)), 0)
+	return lines != 0
+}
+
 // CaptureKeys gives the content every key pressed first: the shortcuts of
 // the menus run for none, and DefWindowProc gets no system key (Alt
-// opening the menu bar, F10, Alt+Space, Alt+F4).
+// opening the menu bar, F10, Alt+Space, Alt+F4), nor the rest of the key
+// that turns capturing off.
 func (s *surface) CaptureKeys(on bool) { s.capture = on }
 
 func (s *surface) SetCursor(c platform.Cursor) {
 	s.cursor = c
+	if s.ownsCursor() {
+		procSetCursor.Call(cursorHandle(c))
+	}
+}
+
+// ownsCursor reports whether the surface currently controls the OS cursor, so
+// SetCursor may apply the new cursor immediately without overwriting one owned
+// by a native move loop (StartDrag), OLE drag (DoDragDrop), another capturing
+// window, or an overlapping window.
+func (s *surface) ownsCursor() bool {
+	if s.hwnd == 0 || s.dragSource != nil || s.w != nil && s.w.dragging {
+		return false
+	}
+	if cap, _, _ := procGetCapture.Call(); cap != 0 {
+		return cap == s.hwnd
+	}
 	var pt point
-	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	if ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); ok == 0 {
+		return false
+	}
+	under, _, _ := procWindowFromPoint.Call(uintptr(uint32(pt.X)) | uintptr(uint32(pt.Y))<<32)
 	procScreenToClient.Call(s.hwnd, uintptr(unsafe.Pointer(&pt)))
 	var r rect
 	procGetClientRect.Call(s.hwnd, uintptr(unsafe.Pointer(&r)))
-	if pt.X >= r.Left && pt.Y >= r.Top && pt.X < r.Right && pt.Y < r.Bottom {
-		procSetCursor.Call(cursorHandle(c))
+	return s.canApplyCursor(0, under, pt, r)
+}
+
+// canApplyCursor reports whether the surface may write the OS cursor given the
+// thread's capture window, the window under the pointer, the pointer in client
+// coordinates, and the surface's client rectangle.
+func (s *surface) canApplyCursor(capture, under uintptr, pt point, client rect) bool {
+	if s.hwnd == 0 || s.dragSource != nil || s.w != nil && s.w.dragging {
+		return false
 	}
+	if capture != 0 {
+		return capture == s.hwnd
+	}
+	if under == 0 {
+		return false
+	}
+	if under != s.hwnd && (s.w == nil || s.w.caption == nil || under != s.w.caption.snap) {
+		return false
+	}
+	return pt.X >= client.Left && pt.Y >= client.Top && pt.X < client.Right && pt.Y < client.Bottom
 }
 
 func cursorHandle(c platform.Cursor) uintptr {
@@ -1064,6 +1156,10 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			}
 			return 0, true
 		}
+		if wp == timerDManip {
+			s.dm.updateNow() // no KillTimer: it runs until the gesture ends
+			return 0, true
+		}
 	}
 	switch m {
 	case wmPaint:
@@ -1097,19 +1193,44 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 	case wmEraseBkgnd:
 		return 1, true
 	case wmSize:
+		nw, nh := int32(loword(lp)), int32(hiword(lp))
 		if s.layer != nil {
-			// The web views keep their place in DIPs, in other pixels after
-			// a change of DPI.
-			for _, v := range s.w.webViews {
-				v.placeEmbedded()
+			// The window's frame stretches over its client area as it
+			// resizes, and the hole in it with that: the web views'
+			// visuals take the stretch until the frame of the new size
+			// places them, from the area that frame's placement laid out
+			// at (#2870). After a change of DPI, they keep their place in
+			// DIPs, in other pixels.
+			if sx, sy, ok := webStretch(s.dpi(), s.webDPI, s.webW, s.webH, nw, nh); ok && stretchWebViews != nil {
+				for _, v := range s.w.webViews {
+					stretchWebViews(v, sx, sy)
+				}
+				s.webStretched = true
+			} else if nw > 0 && nh > 0 {
+				for _, v := range s.w.webViews {
+					v.placeEmbedded()
+				}
+				s.webDPI, s.webW, s.webH = s.dpi(), nw, nh
+				s.webStretched = false
 			}
 			s.layer.commit()
 		}
-		s.dm.resize(int32(loword(lp)), int32(hiword(lp)))
+		s.dm.resize(nw, nh)
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceResize})
 		// Draw at once, so the content follows the window while it is
 		// resized.
 		s.drawNow()
+		// If the frame at the new size kept every web view at the same
+		// placement, PlaceWebViews did not run: undo the temporary stretch
+		// so fixed-size or unmoved views are not left scaled or displaced.
+		if s.layer != nil && s.webStretched && nw > 0 && nh > 0 {
+			for _, v := range s.w.webViews {
+				v.placeEmbedded()
+			}
+			s.webDPI, s.webW, s.webH = s.dpi(), nw, nh
+			s.webStretched = false
+			s.layer.commit()
+		}
 		return 0, true
 	case wmPointerHitTest:
 		s.dm.hitTest(wp)
@@ -1283,6 +1404,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		return dlgcWantAllKeys | dlgcWantChars, true
 	case wmSetFocus:
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+		s.focusAccess()
 		// A field that took the focus before the window had the keyboard
 		// switches now: the content need not tell it again.
 		if s.ime && s.input.Traits.Keyboard.ASCII() && !s.imeASCII {
@@ -1296,13 +1418,20 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 	case wmKeyDown, wmSysKeyDown:
 		s.clientComposition.Reset()
 		s.keyTaken, s.menuRan, s.acted = false, false, false
+		if lp&(1<<30) == 0 {
+			s.captured = 0
+		}
+		if s.capture {
+			s.captured = wp
+		}
+		captured := s.captured == wp
 		modifiers := mods()
 		if modifierKey(wp) {
 			s.send(platform.SurfaceEvent{Kind: platform.ModifiersChanged, Mods: modifiers})
 		}
 		// The shortcuts of the app's own items run before the content,
 		// unless it records the keys pressed (CaptureKeys).
-		if !s.capture && s.menuShortcut(wp, false) {
+		if !captured && s.menuShortcut(wp, false) {
 			return 0, true
 		}
 		rawTaken := false
@@ -1313,13 +1442,17 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			rawTaken = s.rawKey(platform.RawKeyPressed, wp, lp, physical, modifiers)
 			s.keyTaken = rawTaken
 		}
-		if !s.keyTaken && !s.capture && s.menuShortcut(wp, true) {
+		if !s.keyTaken && !captured && !s.capture && s.menuShortcut(wp, true) {
 			return 0, true
 		}
 		// Alt+F4, Alt+Space and F10 keep working, and Alt the menu bar, unless
 		// the content took it as a key of its own, or records the keys.
-		return 0, m == wmKeyDown || rawTaken || s.capture
+		return 0, m == wmKeyDown || rawTaken || captured || s.capture
 	case wmKeyUp, wmSysKeyUp:
+		captured := s.captured == wp
+		if captured {
+			s.captured = 0
+		}
 		modifiers := mods()
 		if modifierKey(wp) {
 			s.send(platform.SurfaceEvent{Kind: platform.ModifiersChanged, Mods: modifiers})
@@ -1338,12 +1471,12 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		}
 		// Alt let go of alone opens the menu bar, unless the content
 		// records the keys.
-		return 0, m == wmKeyUp || rawTaken || s.capture
+		return 0, m == wmKeyUp || rawTaken || captured || s.capture
 	case wmSysChar:
 		if s.menuRan {
 			return 0, true
 		}
-		if s.keyTaken || s.capture {
+		if s.keyTaken || s.capture || s.captured != 0 {
 			// The content took Alt and the key, as a terminal does, or
 			// records the keys.
 			return 0, true
@@ -1618,7 +1751,7 @@ func (s *surface) menuShortcut(vk uintptr, roles bool) bool {
 		return false
 	}
 	e := w.b.menus.entries[cmd]
-	if e == nil || (e.role != "") != roles {
+	if e == nil || e.disabled || (e.role != "") != roles {
 		return false
 	}
 	if roles {

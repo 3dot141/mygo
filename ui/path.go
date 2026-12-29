@@ -451,22 +451,33 @@ func (f *flatPath) trim(from, to, offset float32) {
 		for j := range segments(i) {
 			a, b := poly[j], poly[(j+1)%len(poly)]
 			l := dist(a, b)
-			s, e := max(lo, at), min(hi, at+l)
+			prev := at
 			at += l
+			s, e := max(lo, prev), min(hi, at)
 			if l == 0 || s >= e {
 				open = open && l == 0
 				continue
 			}
-			k0, k1 := (s-(at-l))/l, (e-(at-l))/l
+			span := at - prev
 			if !open {
 				starts, closed = append(starts, len(pts)), append(closed, false)
-				pts = append(pts, [2]float32{a[0] + (b[0]-a[0])*k0, a[1] + (b[1]-a[1])*k0})
+				p0 := a
+				if s > prev {
+					k0 := (s - prev) / span
+					p0 = [2]float32{a[0] + (b[0]-a[0])*k0, a[1] + (b[1]-a[1])*k0}
+				}
+				pts = append(pts, p0)
 				if len(f.dash) > 0 {
 					f.phase = append(f.phase, offset+s-sub)
 				}
 			}
-			pts = append(pts, [2]float32{a[0] + (b[0]-a[0])*k1, a[1] + (b[1]-a[1])*k1})
-			open = k1 >= 1
+			p1 := b
+			if e < at {
+				k1 := (e - prev) / span
+				p1 = [2]float32{a[0] + (b[0]-a[0])*k1, a[1] + (b[1]-a[1])*k1}
+			}
+			pts = append(pts, p1)
+			open = e >= at
 		}
 	}
 	f.keptPts, f.pts = f.pts, pts
@@ -534,12 +545,13 @@ func (ps *pathState) lastRoom(e *engine) {
 	// What of the paths still finds no room in the last paint draws on
 	// the CPU (pathSpill).
 	ps.spill.last = true
-	if e.text.GlyphsLeftOut() {
+	if a := e.text.MaskAtlas; e.text.GlyphsLeftOut() && a.W >= scene.MaxAtlasSize && a.H >= scene.MaxAtlasSize {
 		// Paths painted before text can keep the atlas so full that the
 		// glyphs after them find no room in any paint, frame after frame.
-		// A path's mask can draw on the CPU; a glyph cannot: in the last
-		// paint, and the paints after it, large paths draw there at once,
-		// and the room their masks took goes to the text.
+		// A path's mask can draw on the CPU; a glyph cannot: once the
+		// atlas is at its largest, in the last paint and the paints after
+		// it, large paths draw there at once, and the room their masks
+		// took goes to the text.
 		ps.spill.yield = e.paints + pathCrowdedPaints
 		e.text.Unkeep(ps.large)
 	}

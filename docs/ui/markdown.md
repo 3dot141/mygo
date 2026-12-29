@@ -123,6 +123,21 @@ selection, completing the emphasis, code and links it cuts through, or the
 whole document when nothing is selected. Text keeps its selection as a
 reply streams in.
 
+Use `Options.Menu` to add actions after Copy as Markdown. The callback
+receives the selected Markdown when the menu opens, or an empty string
+when nothing is selected. For example, a chat can offer to quote the
+selection in a reply without changing the clipboard. A view with
+`ShareSelection` leaves the menu to its container and skips the callback.
+
+```go
+opts.Menu = func(m *ui.Menu, selection string) {
+	if selection != "" {
+		m.Separator()
+		m.Item("Quote").OnClick(func() { quote(selection) })
+	}
+}
+```
+
 `ShareSelection` leaves the selection to a `Selectable` container around
 the view, as one across a chat's messages. A view sharing the selection
 within another, as one a `Code` hook makes of a block of Markdown, shares
@@ -169,12 +184,20 @@ markdown.View(doc, nil).HighlightText(found)
 
 ## Links, mentions, and images
 
-By default, links to `http`, `https`, and `mailto` addresses open in the
-system browser, and links of other schemes (such as `javascript:`) do nothing.
-`OnLink` handles every link click instead:
+By default, `#anchor` links scroll within the view, and `http`, `https`,
+and `mailto` addresses open in the system browser. Other links, including
+relative paths and `javascript:` URLs, do nothing. In `OnLink`, return
+`true` to handle or ignore a link and `false` to keep the default action.
+This handler opens one guide in the app and leaves other links to the view.
 
 ```go
-opts.OnLink = func(url string) { openLink(url) }
+opts.OnLink = func(url string) bool {
+	if url != "guide.md" {
+		return false
+	}
+	showGuide()
+	return true
+}
 ```
 
 - `LinkColor` colors a link's text by its destination (including mentions,
@@ -225,28 +248,31 @@ opts.LinkMenu = func(m *ui.Menu, url string) {
 
 ### Anchors
 
-Links to `#a-heading` scroll the view to the heading of that slug, and
-footnote references to their footnote, unless `OnLink` is set. `Anchor`
-opens a document at a heading, as a docs reader opens `guide.md#install`:
-a function, such as a signal's `Get`, returning its slug with or without
+When `OnLink` is nil or returns `false`, a link to `#a-heading` scrolls
+only the view where you clicked, even if several views share the same
+`*markdown.Options`. Footnote references always go to their footnote
+without calling `OnLink`, and focus a return link beside it, which
+scrolls back to the exact reference that opened it and gives it the
+keyboard focus again, even when a footnote is referenced more than once.
+`Anchor`
+opens a document at a heading or HTML anchor, as a docs reader opens
+`guide.md#install`:
+a function, such as a signal's `Get`, returning its slug or `<a id="…">` /
+`<a name="…">` anchor with or without
 the `#`. As on GitHub, a heading whose slug an earlier one has takes
-`-1`, `-2` and on: the second `## Install` is `#install-1`. The view
-scrolls the heading to the top of the scroll containers
+`-1`, `-2` and on: the second `## Install` is `#install-1`. Explicit HTML
+anchors (`<a id="goals"></a>` or `<a name="goals"></a>`) in headings,
+paragraphs, tables, or standalone anchor lines resolve when no heading
+matches that slug. The view
+scrolls the target to the top of the scroll containers
 around it as the document first shows, as another document replaces it,
-and as `Anchor` changes; a heading still streaming in is scrolled to as it
+and as `Anchor` changes; a target still streaming in is scrolled to as it
 shows. `ViewElement.ScrollToAnchor` scrolls to one at any time, and
 reports whether the document has it:
 
 ```go
 anchor := ui.NewSignal("#install")
 opts.Anchor = anchor.Get
-opts.OnLink = func(url string) {
-	if strings.HasPrefix(url, "#") {
-		anchor.Set(url)
-		return
-	}
-	openLink(url)
-}
 
 md := markdown.View(guide, &opts)
 // Later, from a table of contents:
@@ -276,6 +302,25 @@ opts.AnchorBlock = func(d *parser.Document, name string) int {
 
 A table's row or cell scrolls the table into view. The document is the
 view's: read it, never change it.
+
+### Table of contents
+
+`md.Headings()` returns the displayed document's top-level Markdown
+headings in order, with each heading's `Text`, `Level`, and `Anchor`.
+The anchors use the view's built-in numbering for duplicate names,
+including names taken by headings within a quote or list. Pass an anchor
+to `md.ScrollToAnchor` to navigate from a sidebar.
+
+```go
+ui.For(md.Headings, func(h markdown.Heading) string { return h.Anchor }, func(h markdown.Heading) {
+	ui.Button(h.Text).Style(s.Margin(0, 0, 0, float32(h.Level-1)*12)).
+		OnClick(func() { md.ScrollToAnchor(h.Anchor) })
+})
+```
+
+The list follows edits to the source and headings as a stream reveals
+them. The view reads its existing parsed document and updates the list
+only when the headings change.
 
 ### Link icons
 
@@ -358,9 +403,11 @@ once when the block appears; read `b.Code()` and `b.Open()` inside bindings or
 ```go
 opts.Code = map[string]func(*markdown.CodeBlockView){
 	"mermaid": func(b *markdown.CodeBlockView) {
-		ui.Show(b.Open, func() {
-			markdown.DefaultCodeBlock(b) // still streaming
-		}, func() {
+		ui.Dynamic(func() {
+			if b.Open() {
+				markdown.DefaultCodeBlock(b) // still streaming
+				return
+			}
 			ui.Image(renderDiagram(b.Code()))
 		})
 	},
@@ -373,6 +420,10 @@ opts.CodeBlock = func(b *markdown.CodeBlockView) {
 	})
 }
 ```
+
+Called in the hook itself, or in a branch of `ui.Show`, `b.Code()` and
+`b.Open()` are read once, which development builds [report](views.md): a block
+that appears while it streams would stay as it was then.
 
 Code is indented with tabs of four columns, as in editors; a hook sets
 `b.TabSize` before it makes the block for other stops, as for a
@@ -411,10 +462,16 @@ Math between `$$…$$`, `\[…\]`, or `\(…\)` shows as its TeX in the code fon
 renders display math blocks instead, re-running in a `ui.Dynamic` as the TeX
 changes.
 
-Raw HTML blocks show as text by default so replies cannot hide content.
+Raw HTML blocks show as text by default so replies cannot hide content,
+except blocks consisting solely of empty HTML anchors (`<a id="…"></a>`,
+`<a name="…"/>`), which stay hidden unless `Options.HTML` renders them.
 `Options.HTML` renders HTML blocks instead (such as `<details>` or `<think>`).
 Within inline text, formatting tags (`<b>`, `<i>`, `<u>`, `<s>`, `<code>`,
-`<kbd>`, `<mark>`, `<sub>`, `<sup>`, and `<br>`) apply automatically.
+`<kbd>`, `<mark>`, `<sub>`, `<sup>`, and `<br>`) apply automatically; an
+`<img>` shows its `alt` as a Markdown image within text does, the
+`<picture>` and `<source>` tags around it show as nothing, and HTML anchor
+tags (`<a id="…">`, `<a name="…">`, without `href`) and their closing
+`</a>` show as nothing while serving as anchor targets.
 
 `InlineMath` makes math within text an `InlineObject` of the paragraph,
 from its TeX and the size of the text around it, which wraps with the
@@ -472,8 +529,9 @@ as its lines, as code does.
 
 ## Styling
 
-A view inherits the window's theme and appearance (light and dark). `Theme`
-overrides only the non-zero fields over `markdown.DefaultTheme(c.Theme())`:
+A view inherits the window's theme and appearance (light and dark), and
+follows them as they change, the text size too. `Theme` overrides only the
+non-zero fields over `markdown.DefaultTheme(c.Theme())`:
 
 ```go
 opts.Theme = &markdown.Theme{
@@ -494,7 +552,9 @@ A `Theme` configures fonts and line heights (`Font`, `FontSize`, `LineHeight`,
 (`StrongWeight`, `LinkWeight`), code sizes (`CodeSize`, `InlineCodeSize`),
 the room between a code span's background and the text beside it
 (`InlineCodeMargin`, 0.125em by default, none beside a space or at a
-line's ends, negative for none at all), spacing (`BlockSpacing`, `ItemSpacing`, `ListIndent`), headings (`Headings`),
+line's ends nor beside Latin punctuation or the blank half of full-width
+punctuation's cell, negative for none at all), the room inside it at
+each end of the code (`InlineCodePadding`, none by default), spacing (`BlockSpacing`, `ItemSpacing`, `ListIndent`), headings (`Headings`),
 block quotes and GitHub alerts (`QuoteBar`, `QuoteText`, `QuoteBarWidth`,
 `Alerts`), code blocks (`CodeBlockBackground`, `CodeBlockBorder`,
 `CodeBlockRadius`, `CodeBlockPadding`, `CodeColors` /

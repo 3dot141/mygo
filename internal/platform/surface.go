@@ -377,6 +377,23 @@ type InsetSurface interface {
 	Insets() Insets
 }
 
+// ReservedSurface is an InsetSurface parts of whose screen the system
+// keeps, and whose bars may stand in a column at a side, as iOS's do on
+// the iPhone Duo.
+type ReservedSurface interface {
+	// Reserved is what the system keeps of the content, in DIPs.
+	Reserved() Reserved
+}
+
+// Reserved is what the system keeps of a surface, whatever its insets: where
+// the screen divides in two, as a foldable's fold half-open, which the
+// content should not cross; what it occludes, as a camera in the screen;
+// and the edge its bars stand on in a column, "left" or "right", or "".
+type Reserved struct {
+	Divisions, Occlusions []RectF
+	VerticalBar           string
+}
+
 // TouchSurface is a Surface of a touch screen, whose system has more to say
 // to fingers than pixels.
 type TouchSurface interface {
@@ -885,8 +902,11 @@ type SurfaceEvent struct {
 	// Pointer Events' pointerType, and Pressure how hard a pen or a finger
 	// presses, from 0 to 1, where the device tells: 0 where it does not,
 	// as a mouse, which the content takes for Pointer Events' default.
-	Pointer  PointerKind
-	Pressure float64
+	// PressureKnown reports that Pressure is a real reading, including 0,
+	// so an in-contact zero is preserved instead of becoming 0.5.
+	Pointer       PointerKind
+	Pressure      float64
+	PressureKnown bool
 	// Time is the pointer sample's timestamp in milliseconds of the
 	// platform's monotonic clock, including fractional milliseconds,
 	// or 0 where unavailable. It is not a wall-clock timestamp.
@@ -1149,6 +1169,44 @@ var scancodeKeys = map[uint16]Key{
 // (the X keycode less 8) or Windows's XT set 1 code without the extended
 // flag.
 func KeyForScancode(code uint16) Key { return scancodeKeys[code] }
+
+// KeyForCode returns the key at code's position on an ANSI US keyboard,
+// whatever the layout types, as KeyForScancode does.
+func KeyForCode(code KeyCode) Key {
+	switch {
+	case code >= CodeKeyA && code <= CodeKeyZ:
+		return KeyA + Key(code-CodeKeyA)
+	case code >= CodeDigit1 && code <= CodeDigit9:
+		return Key1 + Key(code-CodeDigit1)
+	}
+	switch code {
+	case CodeDigit0:
+		return Key0
+	case CodeMinus:
+		return KeyMinus
+	case CodeEqual:
+		return KeyEqual
+	case CodeBracketLeft:
+		return KeyBracketLeft
+	case CodeBracketRight:
+		return KeyBracketRight
+	case CodeBackslash:
+		return KeyBackslash
+	case CodeSemicolon:
+		return KeySemicolon
+	case CodeQuote:
+		return KeyQuote
+	case CodeBackquote:
+		return KeyBackquote
+	case CodeComma:
+		return KeyComma
+	case CodePeriod:
+		return KeyPeriod
+	case CodeSlash:
+		return KeySlash
+	}
+	return KeyUnknown
+}
 
 // KeyByPosition reports whether a key press whose layout key is key may
 // stand for its physical key: only when the layout types no US key, and a

@@ -54,6 +54,7 @@ func (in *inspector) buildPanel() {
 		if k.Key == KeyF && k.Mods == Cmd {
 			in.tab.Set(inspElements)
 			in.find.open.Set(true)
+			in.find.bar.Focus()
 			return true
 		}
 		return false
@@ -143,9 +144,9 @@ func (in *inspector) elementsTab() {
 			Select(in.sel).RowHeight(20).Label("Elements").
 			Style(style.Grow(1), style.MinHeight(80))
 		// Left and Right, and Cmd+C, before the list's keys.
-		if x := in.e.x(in.tree.id); x.onKey != nil {
-			keys := x.onKey
-			x.onKey = func(k KeyEvent) bool { return in.treeKey(k) || keys(k) }
+		if x := in.e.x(in.tree.id); x.more.onKey != nil {
+			keys := x.more.onKey
+			x.moreOf().onKey = func(k KeyEvent) bool { return in.treeKey(k) || keys(k) }
 		}
 		OnCleanup(func() { in.tree = nil })
 		Divider()
@@ -354,7 +355,7 @@ func (in *inspector) describe(id nodeID) inspDetails {
 	}
 	d.flow = in.flowKids(id) >= 2
 	d.layout = in.layoutOn[id]
-	if k := e.nodeKey(id); k != nil {
+	if k := e.namedKey(id); k != nil {
 		d.props = append(d.props, "key: "+fmt.Sprint(k))
 	}
 	if x := e.ext[id]; x != nil {

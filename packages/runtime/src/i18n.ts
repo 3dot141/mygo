@@ -16,6 +16,8 @@
  * @module
  */
 
+import { pageRuntime } from "./page";
+
 /** A part of a parsed message. */
 export type MessagePart =
   | string
@@ -275,14 +277,18 @@ function minus(n: Num, offset: number): Num {
 
 /** Whether a number written as text equals an exact case, "=1" for 1.0. */
 function exactEquals(text: string, exact: string): boolean {
-  if (text.startsWith("-")) return false;
+  const negative = text.startsWith("-");
+  const unsigned = negative ? text.slice(1) : text;
+  if (!/^\d+(\.\d+)?$/.test(unsigned)) return false;
   const norm = (s: string) => {
     let [i, f = ""] = s.split(".");
     i = i!.replace(/^0+(?=\d)/, "");
     f = f.replace(/0+$/, "");
     return f === "" ? i : `${i}.${f}`;
   };
-  return /^\d+(\.\d+)?$/.test(text) && norm(text) === norm(exact);
+  const n = norm(unsigned);
+  if (negative && n !== "0") return false;
+  return n === norm(exact);
 }
 
 const caches = new Map<string, Intl.PluralRules | Intl.NumberFormat | Intl.DateTimeFormat>();
@@ -641,12 +647,11 @@ export interface Catalog<M> {
 }
 
 /**
- * Returns the language the page shows: the app's, which the MyGo runtime
- * holds (`window.mygo.locale`, set before the page's scripts run), else
+ * Returns the app's language from the MyGo runtime, falling back to
  * the browser's first preferred language.
  */
 export function currentLocale(): string {
-  const rt = (globalThis as { mygo?: { locale?: unknown } }).mygo;
+  const rt: { locale?: unknown } | undefined = pageRuntime();
   const locale = typeof rt?.locale === "function" ? (rt.locale as () => unknown)() : rt?.locale;
   if (typeof locale === "string" && locale !== "") return locale;
   if (typeof navigator !== "undefined") return navigator.languages?.[0] ?? navigator.language ?? "";

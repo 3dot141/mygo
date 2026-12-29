@@ -36,7 +36,7 @@ func tableOf(cols []TableColumn, names []string, w float32, opts func(tb *TableE
 // head returns the box of a column's header.
 func head(t *testing.T, tt *Tester, title string) Rect {
 	t.Helper()
-	b := accessNode(t, tt.Access(), RoleColumnHeader, title).Bounds
+	b := accessNode(t, tt.accessTree(), RoleColumnHeader, title).Bounds
 	return Rect{float32(b.X), float32(b.Y), float32(b.W), float32(b.H)}
 }
 
@@ -116,7 +116,7 @@ func TestTableReorder(t *testing.T) {
 	}
 	// Assistive technology reads them in their new order.
 	var order []string
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Role == RoleColumnHeader {
 			order = append(order, n.Label)
 		}
@@ -481,6 +481,24 @@ func TestTableVirtualColumnsScrolls(t *testing.T) {
 	}
 }
 
+// A table made wider, still narrower than its columns, makes those that
+// come into view.
+func TestTableVirtualColumnsWidened(t *testing.T) {
+	for _, frozen := range []int{0, 1} {
+		tt, _ := wideTable(100, 100, frozen, true, nil)
+		tt.Resize(1500, 300)
+		for _, name := range []string{"r0c0", "r0c14", "r5c14"} {
+			if !tt.HasExactText(name) {
+				t.Errorf("%d frozen: %s is not made", frozen, name)
+			}
+		}
+		tt.Resize(500, 300)
+		if tt.HasExactText("r0c14") {
+			t.Errorf("%d frozen: r0c14 stays made, far from view", frozen)
+		}
+	}
+}
+
 // A column sharing the room left cannot be placed without the others:
 // every column is made then.
 func TestTableVirtualColumnsNeedsWidths(t *testing.T) {
@@ -503,7 +521,7 @@ func TestTableVirtualColumnsNeedsWidths(t *testing.T) {
 func TestTableVirtualColumnsAccess(t *testing.T) {
 	tt, _ := wideTable(60, 100, 0, true, nil)
 	tt.Scroll(Point{250, 150}, 3000, 0)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	if table := accessNode(t, tree, RoleTable, "Sheet"); table.ColCount != 60 {
 		t.Errorf("the table says %d columns, want all 60", table.ColCount)
 	}
@@ -659,7 +677,7 @@ func TestTableSortableHeaderByKeyboard(t *testing.T) {
 	if sort.Peek() != (SortOrder{Column: "Name", Descending: true}) {
 		t.Errorf("Space on Name: %+v", sort.Peek())
 	}
-	tree := tt.Access()
+	tree := tt.accessTree()
 	if n := accessNode(t, tree, RoleColumnHeader, "Kind"); n.States&platform.AccessFocusable != 0 {
 		t.Error("Kind, which does not sort, takes the focus")
 	}
@@ -792,4 +810,141 @@ func TestTableLastColumnClearsTheScrollbar(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A finger dragging a column's edge resizes the column, not a row around
+// the table that drags across.
+func TestTableResizeTouchInDraggable(t *testing.T) {
+	layout := NewSignalFunc(TableLayout{}, TableLayout.Equal)
+	off := NewSignal(Point{})
+	cols := []TableColumn{{Title: "Name"}, {Title: "Kind", Width: 100, MinWidth: 60}}
+	tt := NewTester(func() {
+		Box().Style(style.Width(500), style.Height(300)).Draggable(off, DraggableOptions{Axis: style.Horizontal}).Children(func() {
+			Table(ints(2), self, cols, func(row, col int) { Text("cell") }).
+				Columns(layout).Style(style.Width(style.Fill), style.Height(style.Fill))
+		})
+	}, 500, 300)
+	kind := head(t, tt, "Kind")
+	from := Point{kind.X + kind.W - 2, kind.Y + kind.H/2}
+	tt.FingerDown(from)
+	for d := float32(3); d <= 30; d += 3 {
+		tt.FingerMove(Point{from.X + d, from.Y})
+	}
+	tt.FingerUp(Point{from.X + 30, from.Y})
+	if w := layout.Peek().Widths["Kind"]; w != 130 || off.Peek() != (Point{}) {
+		t.Errorf("Kind %v, row %v, want 130 and the row still", w, off.Peek())
+	}
+}
+
+func TestTableFlexColumnsWithUnequalMinWidths(t *testing.T) {
+	cols := []TableColumn{
+		{ID: "name", Title: "Name", Width: 112, Fixed: true, Frozen: true},
+		{ID: "cpu", Title: "CPU", MinWidth: 68, Align: style.End},
+		{ID: "memory", Title: "Memory", MinWidth: 92, Align: style.End},
+		{ID: "network", Title: "Network", MinWidth: 92, Align: style.End},
+	}
+	tt, _ := tableOf(cols, []string{"App"}, 376, nil)
+	for _, want := range []struct {
+		title string
+		minW  float32
+	}{
+		{"Name", 112},
+		{"CPU", 68},
+		{"Memory", 92},
+		{"Network", 92},
+	} {
+		r, ok := tt.Find(want.title)
+		if !ok {
+			t.Fatalf("missing column header %q", want.title)
+		}
+		if r.W < want.minW {
+			t.Errorf("header %q width = %v, want >= %v (rect=%+v)", want.title, r.W, want.minW, r)
+		}
+	}
+}
+
+func TestTableHeaderTouch(t *testing.T) {
+	cells := func(row, col int) { Text("cell") }
+
+	t.Run("drag moves the column", func(t *testing.T) {
+		scroll := NewScrollState()
+		cols := []TableColumn{{Title: "A", Width: 100}, {Title: "B", Width: 100}, {Title: "C", Width: 100}}
+		tt := NewTester(func() {
+			Row().TrackScroll(scroll).Style(style.Width(300), style.Height(300), style.Overflow(style.ScrollX)).Children(func() {
+				Table(ints(4), self, cols, cells).Style(style.Width(600), style.Height(style.Fill), style.NoShrink(true))
+			})
+		}, 300, 300)
+		defer tt.Close()
+		a := head(t, tt, "A")
+		from := Point{a.X + a.W/2, a.Y + a.H/2}
+		tt.FingerDown(from)
+		for d := float32(5); d <= 60; d += 5 {
+			tt.FingerMove(Point{from.X + d, from.Y})
+		}
+		tt.FingerUp(Point{from.X + 60, from.Y})
+		if got := head(t, tt, "A").X; got < a.X+40 {
+			t.Errorf("a 60 DIP drag left A at %v, from %v, want past %v", got, a.X, a.X+40)
+		}
+		if scroll.X() != 0 {
+			t.Errorf("dragging the header scrolled %v", scroll.X())
+		}
+	})
+
+	t.Run("fixed column's header scrolls", func(t *testing.T) {
+		scroll := NewScrollState()
+		cols := []TableColumn{{Title: "A", Width: 100, Fixed: true}, {Title: "B", Width: 100}, {Title: "C", Width: 100}}
+		tt := NewTester(func() {
+			Row().TrackScroll(scroll).Style(style.Width(300), style.Height(300), style.Overflow(style.ScrollX)).Children(func() {
+				Table(ints(4), self, cols, cells).Style(style.Width(600), style.Height(style.Fill), style.NoShrink(true))
+			})
+		}, 300, 300)
+		defer tt.Close()
+		a := head(t, tt, "A")
+		from := Point{a.X + a.W/2, a.Y + a.H/2}
+		tt.FingerDown(from)
+		for d := float32(-5); d >= -60; d -= 5 {
+			tt.FingerMove(Point{from.X + d, from.Y})
+		}
+		tt.FingerUp(Point{from.X - 60, from.Y})
+		if scroll.X() <= 0 {
+			t.Errorf("a swipe on a fixed column's header scrolled %v", scroll.X())
+		}
+		if got := head(t, tt, "A").X; got >= a.X {
+			t.Errorf("the swipe left A at %v, from %v: the column moved, not the content", got, a.X)
+		}
+	})
+
+	t.Run("down over a header scrolls", func(t *testing.T) {
+		scroll := NewScrollState()
+		cols := []TableColumn{{Title: "A", Width: 100}, {Title: "B", Width: 100}}
+		tt := NewTester(func() {
+			ScrollView().TrackScroll(scroll).Style(style.Width(300), style.Height(300)).Children(func() {
+				Table(ints(4), self, cols, cells).Style(style.Width(style.Fill), style.Height(600), style.NoShrink(true))
+			})
+		}, 300, 300)
+		defer tt.Close()
+		a := head(t, tt, "A")
+		from := Point{a.X + a.W/2, a.Y + a.H/2}
+		tt.FingerDown(from)
+		for d := float32(-5); d >= -60; d -= 5 {
+			tt.FingerMove(Point{from.X, from.Y + d})
+		}
+		tt.FingerUp(Point{from.X, from.Y - 60})
+		if scroll.Y() <= 0 {
+			t.Errorf("a finger going down over a header scrolled %v", scroll.Y())
+		}
+	})
+
+	t.Run("tap sorts", func(t *testing.T) {
+		first := NewSignal(SortOrder{})
+		cols := []TableColumn{{Title: "Name", Sortable: true}, {Title: "Kind", Width: 100}}
+		tt, _ := tableOf(cols, []string{"a.txt", "b.txt"}, 500, func(tb *TableElement[int, int]) { tb.Sort(first) })
+		defer tt.Close()
+		at := head(t, tt, "Name").Center()
+		tt.FingerDown(at)
+		tt.FingerUp(at)
+		if first.Peek() != (SortOrder{Column: "Name"}) {
+			t.Errorf("a tap on a sortable header sorted by %+v", first.Peek())
+		}
+	})
 }

@@ -70,8 +70,9 @@ func (el Element) NativeTabDock(spec NativeTabDockSpec) Element {
 	})
 
 	x := e.x(id)
-	prevGone := x.gone
-	x.gone = func() {
+	m := x.moreOf()
+	prevGone := m.gone
+	m.gone = func() {
 		if prevGone != nil {
 			prevGone()
 		}

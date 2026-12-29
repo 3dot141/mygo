@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -47,6 +48,11 @@ func TestMain(m *testing.M) {
 		}
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGTERM)
+		if ready := os.Getenv("MYGO_FAKE_READY"); ready != "" {
+			if err := os.WriteFile(ready, nil, 0o600); err != nil {
+				os.Exit(2)
+			}
+		}
 		<-sig
 		os.Exit(0)
 	case "exit":
@@ -120,14 +126,18 @@ func TestDevLaunch(t *testing.T) {
 	s := &devSession{root: t.TempDir()}
 
 	t.Setenv("MYGO_FAKE_APP", "run")
+	ready := filepath.Join(s.root, "ready")
+	t.Setenv("MYGO_FAKE_READY", ready)
 	p, err := s.launch(os.Args[0])
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(p.stop)
+	wait.Until(t, "the build installed its signal handler", func() bool { return fileExists(ready) })
 	select {
 	case <-p.done:
 		t.Fatalf("the build exited: %v", p.err)
-	case <-time.After(200 * time.Millisecond):
+	default:
 	}
 	p.stop()
 	if p.err != nil {
@@ -274,7 +284,7 @@ func TestWatcher(t *testing.T) {
 		// miss a spurious change, never fail a right watcher.
 		select {
 		case reported = <-changes:
-			t.Fatalf("%s: change reported", what)
+			t.Fatalf("%s: change reported: %v", what, reported)
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
@@ -367,6 +377,91 @@ func TestWatcher(t *testing.T) {
 	expect(true, "removed resources")
 }
 
+// TestWatcherSet saves files before the watcher looks at them again: some
+// watched already, as a build that found a new import ends, and those of the
+// new package, while it was built and once the build handed over what to
+// watch.
+func TestWatcherSet(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "lib")
+	writeFiles(t, dir, map[string]string{"main.go": "package main", "old.go": "package main",
+		"lib/lib.go": "package lib", "lib/during.go": "package lib", "lib/before.go": "package lib"})
+	start := time.Now()
+	for name, at := range map[string]time.Time{"before.go": start.Add(-time.Second), "lib.go": start.Add(-time.Second), "during.go": start.Add(time.Second)} {
+		if err := os.Chtimes(filepath.Join(lib, name), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := &watcher{}
+	w.set(&buildInputs{sourceDirs: []string{dir}})
+	writeFiles(t, dir, map[string]string{"main.go": "package main // edited", "new.go": "package main"})
+	if err := os.Remove(filepath.Join(dir, "old.go")); err != nil {
+		t.Fatal(err)
+	}
+	w.set(&buildInputs{sourceDirs: []string{dir, lib}, built: start})
+	writeFiles(t, lib, map[string]string{"lib.go": "package lib // edited"})
+	got := wait.For(t, "the edits reported", w.watch(t.Context(), time.Millisecond))
+	want := []string{filepath.Join(lib, "during.go"), filepath.Join(lib, "lib.go"),
+		filepath.Join(dir, "main.go"), filepath.Join(dir, "new.go"), filepath.Join(dir, "old.go")}
+	if !slices.Equal(got, want) {
+		t.Errorf("reported %v, want %v", got, want)
+	}
+}
+
+// TestSnapshotOpenFile edits a file and leaves it open, as a virus scanner
+// may too: on Windows the file's directory lists it as it was until it is
+// closed, which would then look like another edit.
+func TestSnapshotOpenFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "data.go")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for what, in := range map[string]*buildInputs{
+		"source": {sourceDirs: []string{dir}}, "file": {fileDirs: []string{dir}},
+		"embedded directory": {embedTrees: []string{dir}}, "resource": {trees: []string{dir}},
+		"resources": {resources: dir}, "native library": {natives: []string{dir}},
+	} {
+		before := snapshot(in)[path]
+		if _, err := f.WriteString("more"); err != nil {
+			t.Fatal(err)
+		}
+		if got := snapshot(in)[path]; got == "" || got == before {
+			t.Errorf("%s: %q before the edit and %q after it", what, before, got)
+		}
+	}
+}
+
+// TestSnapshotDelete deletes directories while the watcher looks at them,
+// as bundlers do: on Windows that fails while something has one open that
+// does not share it for deletion.
+func TestSnapshotDelete(t *testing.T) {
+	dir := t.TempDir()
+	in := &buildInputs{embedTrees: []string{dir}, natives: []string{dir}, trees: []string{dir}}
+	done, looked := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(looked)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				snapshot(in)
+			}
+		}
+	}()
+	defer func() { close(done); <-looked }()
+	for range 200 {
+		writeFiles(t, dir, map[string]string{"dist/assets/app.js": "x"})
+		if err := os.RemoveAll(filepath.Join(dir, "dist")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestReadDir lists a directory as os.ReadDir does, and lets others
 // delete it meanwhile, which a directory os.Open opened on Windows does
 // not.
@@ -392,6 +487,38 @@ func TestReadDir(t *testing.T) {
 	}
 	if _, err := readDir(dir); !os.IsNotExist(err) {
 		t.Errorf("readDir of a deleted directory: %v", err)
+	}
+}
+
+// TestListBuildInputsMissing writes what an app names but lacks, a package
+// it imports and files it embeds, which are inputs before they exist.
+func TestListBuildInputsMissing(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"go.mod": "module example.com/app\n\ngo 1.27\n", "main.go": `package main
+
+import (
+	"embed"
+
+	"example.com/app/internal/lib"
+	"example.com/apple"
+)
+
+//go:embed words.txt all:assets img/*.png
+var files embed.FS
+
+func main() { lib.Do(files); apple.Do() }
+`})
+	in, err := listBuildInputs(&Config{root: dir, Main: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"internal/lib/lib.go", "words.txt", "assets/icons/a.svg", "img/a.png"} {
+		before := snapshot(in)
+		writeFiles(t, dir, map[string]string{name: "x"})
+		if maps.Equal(before, snapshot(in)) {
+			t.Errorf("writing %s changes no input", name)
+		}
 	}
 }
 

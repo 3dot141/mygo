@@ -130,8 +130,11 @@ The terminal does what terminal apps do:
   program reads is what the clipboard held then, not when it asked.
 - **Scrolling**: the wheel and the touchpad scroll the scrollback, as do
   Shift+Page Up and Shift+Page Down. Full-screen programs get the wheel as
-  arrow keys, or as mouse reports when they take the mouse. Typing scrolls
-  back to the bottom.
+  arrow keys, or as mouse reports when they take the mouse. On a
+  touchscreen a finger going up or down scrolls as a touchpad, one
+  going across selects, and one held still chooses a word, or keeps the
+  selection it is held on, with the system's menu to copy it. Typing
+  scrolls back to the bottom.
 - **Zooming**: the wheel with Control held (Command on macOS), and
   Control (Command) with =, - and 0 make the text larger, smaller, and its
   size again, a DIP a step, as in Ghostty; `OnZoom` takes zooms instead.
@@ -196,7 +199,10 @@ term, err := terminal.New(terminal.Options{
   animated cursor that glides from cell to cell, leaves a trail or glows
   does ([Painting the cursor](#painting-the-cursor)).
 - `Scrollback` is about how many bytes of output to keep above the
-  screen: 10 MB by default, none when negative.
+  screen: 10 MB by default, none when negative. When a view goes away
+  (as on switching tabs), the terminal can compress idle scrollback to
+  save memory. The limit stays the same and reading the rows restores
+  them automatically.
 - `ScrollMultiplier` scales scrolling, as Ghostty's
   `mouse-scroll-multiplier`: `Discrete` is the rows a notch of a mouse
   wheel scrolls (3 by default; on Windows it scales the "lines to scroll"
@@ -239,6 +245,11 @@ term, err := terminal.New(terminal.Options{
   always offered as the PRIMARY selection too, which a middle click
   pastes, as Ghostty's default `copy-on-select = true` does.
   `SetCopyOnSelect` changes it in a running terminal.
+- `CopyVisibleOnly` copies a selection as it shows, leaving out the text
+  programs conceal (SGR 8), such as Markdown markers printed hidden, or a
+  command hidden in a file shown with `cat`. By default every character
+  of the selection is copied, as in Ghostty. `SetCopyVisibleOnly`
+  changes it in a running terminal.
 - `Keybinds` bind keys to actions, over the defaults (see [Keys](#keys)).
 - `RightClick` is what a secondary click does, as Ghostty's
   `right-click-action`: the context menu by default,
@@ -250,6 +261,18 @@ term, err := terminal.New(terminal.Options{
   `EditMenu` adds the context menu's Copy, Paste and Select All to a
   menu of the app's outside the terminal, as a tab's menu:
   `tab.Menu(term.EditMenu)`. Paste is disabled once the program ended.
+- `ContextMenu` lets the app add items after Clear. It runs on the main
+  thread when the terminal builds its own menu. Other right-click actions
+  and clicks sent to a program skip it. A menu drawn in the window calls
+  it again when signals it reads with `Get` change. Add a separator if
+  needed and put the action in `OnClick`.
+
+  ```go
+  ContextMenu: func(m *ui.Menu) {
+      m.Separator()
+      m.Item("Split Right").OnClick(splitRight)
+  },
+  ```
 - `MiddleClickPaste` pastes the clipboard on a middle-button press and
   clears the selection. It follows the same path as the paste keys, with
   `OnPaste` first and bracketed paste when the program requests it.
@@ -335,7 +358,8 @@ term, err := terminal.New(terminal.Options{
   are silent. With `ResizeByConn` the view's request is silent too, until
   the app applies a new size with `Resize` or `ResizePixels`.
   The callback runs synchronously on the main thread for a view or in
-  the caller of either method. Keep it brief. It can call the terminal's
+  the caller of either method (with `ShellIntegration`, a delayed `Resize`
+  or `ResizePixels` reports from a goroutine of its own). Keep it brief. It can call the terminal's
   methods, including `Close`. Calls can nest, overlap or arrive out of
   order, so `Size()` may already differ from the arguments. `Close` does
   not wait for callbacks from earlier changes.
@@ -360,6 +384,31 @@ term, err := terminal.New(terminal.Options{
   `OnExit` to tell when the whole session ends. A terminal that a
   [mirror](#a-servers-terminal-shown-elsewhere) draws gets the markers of the
   drawing, not the shell's: send it the status of the server's terminal.
+- Set `OnProgramStatus` to follow jobs a program reports through the
+  [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)
+  (OSC 7501). The terminal then answers detection queries, with either
+  `Command` or `Conn`. A tab can show that a job needs approval when its
+  `State` is `ProgramBlocked` and its `Kind` is `"permission"`, even while
+  the shell still reports `ShellRunning`. `HasProgress` tells whether
+  `Progress` is a percentage, including zero.
+  `ProgramStatuses()` and the callback each give a copy of all records
+  sorted by `ID`. The root has an empty ID. Each report replaces one
+  record. Children inherit `App` from the nearest ancestor that sets it.
+  Treat the decoded `Title` and `Message` as untrusted plain text.
+  Clearing a record clears its descendants too. A new prompt (OSC 133 A)
+  or session end removes working and blocked jobs, keeping idle, done and
+  error records. A full reset clears all records. The callback runs
+  unlocked after a chunk of output or at session end if the final set
+  changed, including when it becomes empty. If another callback calls
+  `Feed` and reports a newer snapshot first, the older one is skipped.
+  Calls can nest or overlap. Read `ProgramStatuses()` for the current
+  records. Without the callback the terminal keeps no records and leaves
+  queries unanswered.
+- `DisableLinkClick` turns off Command+click (Control+click elsewhere)
+  for hyperlinks, URLs and file paths. Hovering no longer previews a link.
+  A program tracking the mouse receives the click as it would over plain
+  text. Call `term.SetLinkClickEnabled(false)` to disable link clicks in a
+  running terminal and `term.SetLinkClickEnabled(true)` to restore them.
 - `OpenLink` takes the links Command+click opens, on the main thread,
   and with it file paths printed as text too (`/abs/path`, `~/notes.md`,
   `./a.go`, `src/app.go:12:3`, `main.go:250`, `app.ts(12,3)`,
@@ -372,6 +421,20 @@ term, err := terminal.New(terminal.Options{
   does without `OpenLink`. An app opens a remote shell's paths in a
   preview of its own this way, rather than the system opening them
   locally.
+- `LinkAt` is asked first for the link under a cell of the viewport, on
+  hover and on Command+click (Control elsewhere), where `col` and `row`
+  count viewport cells, 0 the first shown. It returns a `Link`: `Text` is
+  what `OpenLink` takes and `OnHoverLink` and `HoveredLink` report, `Path`
+  marks a file path, and `Spans` are the cells it covers, one `[Col0, Col1)`
+  range for each viewport `Row`, so a continuation row an app hard-wrapped
+  can keep its indent outside the link. An `ok` of false falls back to the
+  built-in detection (hyperlinks, URLs and printed paths). It runs on the
+  main thread with the terminal's lock held: keep it quick, read the
+  viewport through `LinkScreen` (`Size`, `RowText`, with each rune's cell
+  column, and `Wraps`) rather than the terminal's locking methods, and do
+  not keep the screen after returning. A link with `Path` false opens as a
+  URL, through `OpenLink` first when it is set; a path goes to `OpenLink`
+  alone.
 - `OnPaste` sees a paste of the clipboard, by the keys, a Paste menu item
   or a secondary click, on the main thread, with every format the
   clipboard holds as a `transfer.Data`, and takes it by returning true:
@@ -417,6 +480,13 @@ term, err := terminal.New(terminal.Options{
   wheel is three rows, or on Windows as many as its "lines to scroll"
   setting asks (3 unless changed), as in Windows Terminal; a touchpad
   scrolls by the distance it moves.
+- `OnNearTop` is called on the main thread, as a frame builds, when the
+  view, scrolled into the scrollback, comes within a screen of its top,
+  and again at each row it moves to there. A `Conn` whose server sent only
+  its last rows fetches older ones then and adds them with
+  `PrependHistory` (see "A server's terminal, shown elsewhere"). It is not
+  called again once the scrollback is at its limit (`Scrollback`). It must
+  not block.
 - `OnZoom` sees a zoom on the main thread: the wheel with Control held
   (Command on macOS), which zooms before `OnScroll` and a program that
   takes the mouse see it, or a key bound to a font size action. Its
@@ -470,9 +540,10 @@ on to the program, as if unbound: Control+C interrupts when nothing is
 selected. A performable copy also lets go of the selection, so that the
 key's next press interrupts. `ActionClearScreen` clears the scrollback and
 the screen above the cursor's line, which moves to the top with the
-shell's prompt, as Kitty's `clear_terminal to_cursor`, and the context
-menu's Clear does it too; `Terminal.ClearScreen` does the same from code,
-and `Terminal.ClearScrollback` clears the scrollback alone.
+shell's prompt, all the rows it soft-wrapped onto, as Kitty's
+`clear_terminal to_cursor`, and the context menu's Clear does it too;
+`Terminal.ClearScreen` does the same from code, and
+`Terminal.ClearScrollback` clears the scrollback alone.
 `ActionIgnore` takes the key and does nothing.
 
 A key goes first to `OnKey`, then to the keybinds, then to the program;
@@ -533,6 +604,10 @@ term, err := terminal.New(terminal.Options{Font: terminal.Font{
   setting, as Ghostty does. Without it, text is as AppKit draws it:
   smoothed more the lighter it is, while the user leaves smoothing on. It
   changes nothing on Linux and Windows, as in Ghostty.
+- `Antialiased` draws text without Core Text's font smoothing, thinner,
+  whatever the system's setting: light text on a dark background then
+  looks as in Ghostty without `font-thicken`. It changes nothing on Linux
+  and Windows.
 
 `SetFont` changes the font of a running terminal; the grid then takes the
 new size of its cells.
@@ -635,10 +710,39 @@ The terminal's methods are safe from any goroutine:
   changes `CursorPainter`, nil giving the cursor back to the view.
 - `Resize` sets the size of a terminal no view shows, and `Snapshot`
   returns what a terminal shows as escape sequences: its scrollback and
-  screen with their styles, the cursor and the modes programs set. Fed to
-  a new terminal of the same size, it shows the same, as when a server
-  keeps a session's screen for the windows that attach to it.
+  screen with their styles, links and soft wraps, the cursor and the modes
+  programs set. Fed to a new terminal of the same size, it shows the same,
+  as when a server keeps a session's screen for the windows that attach to
+  it.
 - `Close` hangs up the program, which gets SIGHUP, and frees the terminal.
+  `WaitClosed(timeout)` waits until the programs of closed terminals have
+  ended (up to `timeout`), for an app quitting right after `Close`.
+
+## Selection overlays
+
+`Terminal.Selection()` reads the text that Copy would use without copying it.
+Its `End` is the selection's moving endpoint cell in DIPs relative to the
+terminal view, including its padding. It follows the active end in a reversed
+drag too, and is empty when the end is offscreen or the view is not mounted.
+
+Use `Options.OnSelectionChange` to update an application-owned overlay while
+the view is mounted. The callback reports whether a selection exists, its
+geometry and pointer state, not its text. It sends a zero state when the
+selection disappears or the view is removed. `End.W` and `End.H` are zero
+when the end is offscreen or unmounted, not a position at the top-left.
+
+For a toolbar triggered by a completed pointer selection, check
+`state.Selected && state.FromPointer && !state.Selecting && state.End.W > 0`,
+then read `term.Selection().Text` and show it only if the text is not empty.
+Read the text again when the user acts: terminal output may change the
+selected text without moving its anchor. Select All and cancelled gestures
+are not completed pointer selections. A new view of the same terminal has
+its own pointer state.
+
+`Terminal.ClearSelection()` lets go of the selection and repaints without
+sending input, scrolling, or writing to the copy/paste clipboard. It also
+stops a drag in progress. The selection API does not change the existing
+native copy, CopyOnSelect, or mouse reporting behavior.
 
 ## Painting the cursor
 
@@ -783,6 +887,34 @@ over after its program ended, as after the server restarted: fed to it, the
 cursor is left under what it shows, for the next program to start below it
 rather than over it. A full-screen program's screen has none.
 
+A window sent only the last rows of a long session, to attach fast, adds
+older rows above its scrollback as the user scrolls up to them:
+`OnNearTop` asks for them, and `PrependHistory` adds them, rows as
+`History` returns them, and returns how many rows the scrollback grew by.
+What the view shows stays where it is, and so do the screen, the cursor,
+the modes, the title, the working directory (OSC 7), the colors programs
+set (OSC 4, 10, 11, 12) and the marks of the shell's prompt on the screen
+(OSC 133). The terminal is built again around the rows, which costs as
+much as writing its scrollback again: it is built while output and frames
+go on, which wait only for its snapshot and for the swap. Images programs
+placed go, a selection ends, and a search starts over. While a full-screen
+program's screen shows, it returns `terminal.ErrFullScreen` and adds
+nothing: ask again once the program ends. Once the scrollback holds as much
+as `Scrollback` lets it, the oldest rows go: a `PrependHistory` then adds
+fewer rows than it was given, and `OnNearTop` is not called again, as older
+rows would not get past the limit either.
+
+```go
+OnNearTop: func() {
+	go func() {
+		rows := stream.Older() // however the app asks its server
+		if _, err := term.PrependHistory(rows); err != nil {
+			return // a full-screen program shows: ask again later
+		}
+	}()
+},
+```
+
 ## The library
 
 libghostty-vt is a native library of Ghostty, built for each platform from
@@ -817,8 +949,22 @@ report a missing library before showing a window.
 
 The library runs on macOS 13 or later, as Ghostty does, so apps with a
 terminal set `minimumSystemVersion` to 13.0 or later; on Linux with glibc
-2.28 or later (Debian 10, Ubuntu 20.04), on x64 and arm64; and on Windows
-10 1809 or later, whose ConPTY runs the program, on x64 and arm64.
+2.28 or later (Debian 10, Ubuntu 20.04), on x64 and arm64; on Windows
+10 1809 or later, whose ConPTY runs the program, on x64 and arm64; and on
+Android (arm64, x86_64) and iOS (arm64 device and simulator).
+
+## Mobile (Android and iOS)
+
+Android and iOS do not run a local pseudo-terminal: pass `Options.Conn` to
+connect the terminal to a remote stream (such as SSH or a remote PTY). Calling
+`New` with `Conn == nil` on Android or iOS returns an error.
+
+`mygo build` and `mygo dev` bundle `libghostty-vt` automatically:
+- **Android**: staged into `jniLibs/<abi>/libghostty-vt.so` and loaded by
+  soname through the dynamic linker.
+- **iOS**: wrapped as `Frameworks/libghostty-vt.framework` (with `Info.plist`
+  and `MinimumOSVersion`), signed with the app, and loaded from the bundle's
+  `Frameworks` directory.
 
 ## Testing
 

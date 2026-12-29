@@ -203,7 +203,7 @@ func fullScreenHidesToolbar(w *mygo.Window) (hides bool, supported bool) {
 }
 
 func trafficLights(w *mygo.Window) (x, y float64, supported bool) {
-	mygo.RunOnMain(func() { x, y = darwin.TestTrafficLights(w.NativeHandle()) })
+	mygo.RunOnMain(func() { x, y = darwin.TestWindowButtonPosition(w.NativeHandle(), 0) })
 	return x, y, true
 }
 
@@ -418,6 +418,13 @@ func throttlingOff(w *mygo.Window, webView bool) (off bool, settings int) {
 	return off, settings
 }
 
+// highRefreshRate reports whether the page of w, or with webView 0 or more
+// of its web view of that index, has WebKit's 60 FPS preference disabled.
+func highRefreshRate(w *mygo.Window, webView int) (enabled, supported bool) {
+	mygo.RunOnMain(func() { enabled, supported = darwin.TestHighRefreshRate(w.NativeHandle(), webView) })
+	return enabled, supported
+}
+
 // mockCapture gives a window's page WebKit's mock camera and microphone.
 func mockCapture(w *mygo.Window) (ok bool) {
 	mygo.RunOnMain(func() { ok = darwin.TestMockCaptureDevices(w.NativeHandle()) })
@@ -440,6 +447,10 @@ func pinchPage(*mygo.Window, int, float64, float64, ...float64) bool { return fa
 // the menu it opens, through rightClickPage, pageMenu, choosePageMenuItem
 // and dismissPageMenu.
 const pageMenusHooked = true
+
+// pageMenusDownload tells that the web view's menu has items that
+// download, which App Store builds leave out.
+const pageMenusDownload = !darwin.TestAppStore
 
 // rightClickPage right-clicks (x, y) in a window's page.
 func rightClickPage(w *mygo.Window, x, y float64) bool {
@@ -551,3 +562,7 @@ func pointerOnContent(*mygo.Window, float64, float64) {}
 // accessCan reports whether assistive technology can do an action: on
 // macOS, all the tests do.
 func accessCan(string) bool { return true }
+
+// newScreenSampler: only Windows reads the screen over native UI without
+// the main thread.
+func newScreenSampler(*mygo.Window) pixelReader { return nil }

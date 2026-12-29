@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64) && !android
+//go:build linux && !android && (amd64 || arm64 || loong64) && !android
 
 package e2e
 
@@ -409,6 +409,13 @@ func throttlingOff(w *mygo.Window, webView bool) (off bool, settings int) {
 	return off, settings
 }
 
+// highRefreshRate reports whether the page of w, or with webView 0 or more
+// of its web view of that index, has WebKitGTK's 60 FPS preference disabled.
+func highRefreshRate(w *mygo.Window, webView int) (enabled, supported bool) {
+	mygo.RunOnMain(func() { enabled, supported = linux.TestHighRefreshRate(w.NativeHandle(), webView) })
+	return enabled, supported
+}
+
 // mockCapture gives a window's page WebKit's mock camera and microphone.
 func mockCapture(w *mygo.Window) (ok bool) {
 	mygo.RunOnMain(func() { ok = linux.TestMockCaptureDevices(w.NativeHandle()) })
@@ -434,6 +441,10 @@ func pinchPage(w *mygo.Window, webView int, x, y float64, scales ...float64) (ok
 // the menu it opens, through rightClickPage, pageMenu, choosePageMenuItem
 // and dismissPageMenu.
 const pageMenusHooked = true
+
+// pageMenusDownload tells that the web view's menu has items that
+// download.
+const pageMenusDownload = true
 
 // rightClickPage clicks (x, y) in a window's page with the secondary
 // button, through XTEST.
@@ -489,3 +500,7 @@ func hitView(*mygo.Window, float64, float64) string { return "" }
 func pointerOnContent(w *mygo.Window, x, y float64) {
 	fake(func() bool { return linux.TestMoveSurfacePointer(w.NativeHandle(), x, y) })
 }
+
+// newScreenSampler: only Windows reads the screen over native UI without
+// the main thread.
+func newScreenSampler(*mygo.Window) pixelReader { return nil }

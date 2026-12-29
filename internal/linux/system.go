@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,7 @@ func initSystemCallbacks() {
 	cbThemeChanged = purego.NewCallback(func(a, b, data ptr) {
 		if data == themeNameChanged {
 			keepThemeColors()
+			controlsThemeChanged()
 		}
 		theBackend.h.ThemeChanged()
 	})
@@ -61,12 +63,18 @@ func initSystemCallbacks() {
 	// colors of the app's appearance back, or no longer (themecolors.go).
 	connect(settings, "notify::gtk-theme-name", cbThemeChanged, themeNameChanged)
 	connect(settings, "notify::gtk-font-name", cbThemeChanged, 0) // Theme.UIFont
+	// Theme.FontRendering, from GTK 4.16, which has these settings.
+	if gtkMinor >= 16 {
+		connect(settings, "notify::gtk-font-rendering", cbThemeChanged, 0)
+		connect(settings, "notify::gtk-hint-font-metrics", cbThemeChanged, 0)
+	}
 	// The button layout GTK 3 had where GTK 4 has close alone, before
 	// any window or listener of the layout.
 	followButtonLayout(settings)
 	connect(settings, "notify::gtk-decoration-layout", cbDecorationLayout, 0)
 	connect(settings, "notify::gtk-application-prefer-dark-theme", cbThemeChanged, 0)
 	connect(settings, "notify::gtk-enable-animations", cbThemeChanged, 0) // Theme.Preferences
+	connect(settings, "notify::gtk-overlay-scrolling", cbThemeChanged, 0) // Theme.Preferences
 	watchPortalSettings()
 	if d := gdkDisplayGetDefault(); d != 0 {
 		connect(gdkDisplayGetMonitors(d), "items-changed", cbMonitorsChanged, 0)
@@ -99,6 +107,24 @@ func pixbufFromPNG(png []byte) (ptr, error) {
 		return 0, errors.New("mygo: invalid image")
 	}
 	return gObjectRef(pix), nil
+}
+
+// iconPixbuf returns a new pixbuf scaled down to at most box pixels on
+// either side, keeping its aspect, or 0 if the image cannot be read.
+func iconPixbuf(png []byte, box int) (pix ptr, w, h int32) {
+	pix, err := pixbufFromPNG(png)
+	if err != nil {
+		return 0, 0, 0
+	}
+	w, h = gdkPixbufGetWidth(pix), gdkPixbufGetHeight(pix)
+	if max(w, h) <= int32(box) {
+		return pix, w, h
+	}
+	fw, fh := platform.FitIcon(int(w), int(h), box)
+	const interpHyper = 3 // GDK_INTERP_HYPER, the finest when shrinking
+	scaled := gdkPixbufScaleSimple(pix, int32(fw), int32(fh), interpHyper)
+	gObjectUnref(pix)
+	return scaled, int32(fw), int32(fh)
 }
 
 func pngFromPixbuf(pix ptr) []byte {
@@ -331,6 +357,26 @@ func primaryMonitor() ptr {
 	return monitors[0] // the display's list keeps it
 }
 
+// monitorRects returns the geometry of every monitor on the default display.
+func monitorRects() []platform.Rect {
+	d := gdkDisplayGetDefault()
+	if d == 0 {
+		return nil
+	}
+	monitors, release := listModel(gdkDisplayGetMonitors(d))
+	defer release()
+	if len(monitors) == 0 {
+		return nil
+	}
+	rects := make([]platform.Rect, 0, len(monitors))
+	for _, m := range monitors {
+		var g gdkRectangle
+		gdkMonitorGetGeometry(m, &g)
+		rects = append(rects, platform.Rect{X: int(g.X), Y: int(g.Y), Width: int(g.Width), Height: int(g.Height)})
+	}
+	return rects
+}
+
 // monitorAt returns the monitor at a point of the screen, or the primary
 // one.
 func monitorAt(x, y int) ptr {
@@ -360,14 +406,32 @@ func (screen) CursorPoint() platform.Point {
 
 type theme struct{ b *Backend }
 
-// FontRendering returns GTK's gtk-xft settings, which the desktop's
-// settings daemon gives (XSETTINGS) or GDK's defaults, as GTK makes them
-// the screen's font options: no hinting where hinting is off, and subpixel
-// antialiasing where the screen's subpixels have an order.
+// gtkFontRenderingAutomatic is GTK_FONT_RENDERING_AUTOMATIC.
+const gtkFontRenderingAutomatic = 0
+
+// FontRendering returns the font options GTK gives its labels
+// (gtk_widget's update_pango_context). From GTK 4.16, where
+// gtk-font-rendering is automatic (its default), they are grayscale
+// antialiasing, slight hinting and unhinted metrics, whatever the desktop
+// says; where it is manual, and in GTK 4.14, they are the gtk-xft settings,
+// which the desktop's settings daemon gives (XSETTINGS) or GDK's defaults
+// (no hinting where hinting is off, and subpixel antialiasing where the
+// screen's subpixels have an order), with metrics hinted as
+// gtk-hint-font-metrics says, which GTK 4.14 does at scale 1 anyway.
 func (theme) FontRendering() platform.FontRendering {
 	settings := gtkSettingsGetDefault()
 	if settings == 0 {
 		return platform.FontRendering{}
+	}
+	hintMetrics := true
+	if gtkMinor >= 16 {
+		var mode, hint int32
+		gObjectGetPtr(settings, cs("gtk-font-rendering"), unsafe.Pointer(&mode), 0)
+		if mode == gtkFontRenderingAutomatic {
+			return platform.FontRendering{Antialias: "gray", Hinting: "slight"}
+		}
+		gObjectGetPtr(settings, cs("gtk-hint-font-metrics"), unsafe.Pointer(&hint), 0)
+		hintMetrics = hint != 0
 	}
 	var antialias, hinting int32
 	var style, rgba ptr
@@ -375,7 +439,7 @@ func (theme) FontRendering() platform.FontRendering {
 	gObjectGetPtr(settings, cs("gtk-xft-hinting"), unsafe.Pointer(&hinting), 0)
 	gObjectGetPtr(settings, cs("gtk-xft-hintstyle"), unsafe.Pointer(&style), 0)
 	gObjectGetPtr(settings, cs("gtk-xft-rgba"), unsafe.Pointer(&rgba), 0)
-	var r platform.FontRendering
+	r := platform.FontRendering{HintMetrics: hintMetrics}
 	switch hintStyle := takeStr(style); {
 	case hinting == 0:
 		r.Hinting = "none"
@@ -463,6 +527,9 @@ func (t theme) Preferences() platform.Preferences {
 	animations := int32(1)
 	gObjectGetPtr(settings, cs("gtk-enable-animations"), unsafe.Pointer(&animations), 0)
 	p.ReduceMotion = animations == 0
+	overlay := int32(1)
+	gObjectGetPtr(settings, cs("gtk-overlay-scrolling"), unsafe.Pointer(&overlay), 0)
+	p.AlwaysShowScrollbars = overlay == 0
 	var name ptr
 	gObjectGetPtr(settings, cs("gtk-theme-name"), unsafe.Pointer(&name), 0)
 	p.HighContrast = strings.Contains(strings.ToLower(takeStr(name)), "highcontrast")
@@ -473,6 +540,7 @@ func (t theme) Preferences() platform.Preferences {
 	defer gVariantUnref(all)
 	// KDE's Instant animation speed reaches the portal, not GTK.
 	p.ReduceMotion = p.ReduceMotion || portalReducesMotion(all)
+	p.AlwaysShowScrollbars = p.AlwaysShowScrollbars || portalAlwaysShowsScrollbars(all)
 	// The accent: red, green and blue between 0 and 1, others for none.
 	if v := portalSetting(all, appearanceSettings, "accent-color", "(ddd)"); v != 0 {
 		var rgb [3]float64
@@ -513,6 +581,16 @@ func portalReducesMotion(all ptr) bool {
 		}
 	}
 	if v := portalSetting(all, gnomeInterfaceSettings, "enable-animations", "b"); v != 0 {
+		defer gVariantUnref(v)
+		return !gVariantGetBoolean(v)
+	}
+	return false
+}
+
+// portalAlwaysShowsScrollbars tells whether GNOME's interface settings in
+// the portal turn overlay scrolling off.
+func portalAlwaysShowsScrollbars(all ptr) bool {
+	if v := portalSetting(all, gnomeInterfaceSettings, "overlay-scrolling", "b"); v != 0 {
 		defer gVariantUnref(v)
 		return !gVariantGetBoolean(v)
 	}
@@ -691,7 +769,6 @@ const colorSchemeDark, colorSchemeLight = 2, 3
 
 var (
 	gObjectClassFindProperty func(class ptr, name *byte) ptr
-	gObjectSetInt            func(obj ptr, name *byte, v int32, end ptr) // g_object_set
 	gObjectNotify            func(obj ptr, name *byte)
 )
 
@@ -707,8 +784,7 @@ func hasColorScheme(settings ptr) bool {
 // which hears of gtk-application-prefer-dark-theme alone. WebKitGTK
 // before 2.54 also reads that alone, which then takes the scheme too.
 func setColorScheme(settings ptr, scheme int32) bool {
-	if gObjectSetInt == nil && (!bind(libGObject, &gObjectSetInt, "g_object_set") || !bind(libGObject, &gObjectNotify, "g_object_notify")) {
-		gObjectSetInt = nil
+	if gObjectNotify == nil && !bind(libGObject, &gObjectNotify, "g_object_notify") {
 		return false
 	}
 	if webKitReadsPreferDark() {
@@ -721,6 +797,18 @@ func setColorScheme(settings ptr, scheme int32) bool {
 
 var webkitGetMinorVersion func() uint32
 
+// webKitMinorVersion gives the minor version of the WebKitGTK loaded, and
+// whether it is known.
+func webKitMinorVersion() (uint32, bool) {
+	if !webKitLoaded.Load() {
+		return 0, false
+	}
+	if webkitGetMinorVersion == nil && !bind(libWebKit, &webkitGetMinorVersion, "webkit_get_minor_version") {
+		return 0, false
+	}
+	return webkitGetMinorVersion(), true
+}
+
 // webKitReadsPreferDark reports whether the WebKitGTK loaded takes pages'
 // prefers-color-scheme from gtk-application-prefer-dark-theme alone, not
 // from GTK 4.20's color scheme, as before 2.54.
@@ -728,10 +816,8 @@ func webKitReadsPreferDark() bool {
 	if !webKitLoaded.Load() {
 		return false
 	}
-	if webkitGetMinorVersion == nil && !bind(libWebKit, &webkitGetMinorVersion, "webkit_get_minor_version") {
-		return true
-	}
-	return webkitGetMinorVersion() < 54
+	minor, ok := webKitMinorVersion()
+	return !ok || minor < 54
 }
 
 // colorSchemeToWebKit gives a WebKitGTK loaded after the app set its
@@ -864,16 +950,15 @@ func (b *Backend) updateLauncherEntry() {
 }
 
 // desktopEntryID is the file name of the app's desktop entry: the one it
-// was launched from, else the one `mygo build` writes, named after the
-// executable.
+// was launched from, else the one named after the program (Init), as `mygo
+// build` names its own.
 func desktopEntryID() string {
 	for _, env := range []string{"GIO_LAUNCHED_DESKTOP_FILE", "BAMF_DESKTOP_FILE_HINT"} {
 		if p := os.Getenv(env); p != "" {
 			return filepath.Base(p)
 		}
 	}
-	exe, _ := os.Executable()
-	return filepath.Base(exe) + ".desktop"
+	return goStr(gGetPrgname()) + ".desktop"
 }
 
 // Notifications (org.freedesktop.Notifications).
@@ -882,14 +967,45 @@ var (
 	notifications      = map[uint32]string{}
 	notifyDBusIDs      = map[string]uint32{}
 	notificationTokens = map[uint32]string{}
-	notifySubscribed   bool
+	// notificationActions are the actions of the notifications that have
+	// any, by the server's ID.
+	notificationActions = map[uint32][]platform.NotificationAction{}
+	notifySubscribed    bool
+	// closeNotification asks the server to close a notification (a
+	// variable, for tests).
+	closeNotification = func(dbusID uint32) {
+		if res, err := dbusCall("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "CloseNotification", tuple(gVariantNewUint32(dbusID)), ""); err == nil {
+			gVariantUnref(res)
+		}
+	}
 )
+
+// notifyActionPrefix starts the keys of a notification's actions on the
+// bus, which keeps an action's ID apart from "default", the click's key.
+const notifyActionPrefix = "mygo-action:"
+
+// notifyActions returns the action list of Notify: keys and labels in
+// turn, "default" first, which the server invokes on a click on the
+// notification, then the notification's actions, whose keys
+// notifyActionPrefix starts.
+func notifyActions(actions []platform.NotificationAction) []string {
+	list := []string{"default", "Open"}
+	for _, a := range actions {
+		list = append(list, notifyActionPrefix+a.ID, a.Title)
+	}
+	return list
+}
 
 // notificationSignal handles the signals of the notifications daemon:
 // ActivationToken, which the spec sends just before ActionInvoked, holds
 // the token to present the window with as the action is invoked, which
 // Mutter's focus-stealing prevention refuses to present without (#2907),
-// as the tray's click does; ActionInvoked is a click on the notification.
+// as the tray's click does; ActionInvoked is a click on the notification,
+// or with the key of one of its actions the user's tap of that, which
+// presents the window with the token only for a Foreground action. The
+// notification is gone after an action: MyGo closes it, as servers need
+// not, before the app hears of it, so that a notification the app shows
+// with the same ID in its listener stays.
 func notificationSignal(signal string, params ptr) {
 	switch signal {
 	case "ActivationToken":
@@ -906,10 +1022,27 @@ func notificationSignal(signal string, params ptr) {
 		child := gVariantGetChildValue(params, 0)
 		dbusID := gVariantGetUint32(child)
 		gVariantUnref(child)
-		if id, ok := notifications[dbusID]; ok {
-			withActivationToken(notificationTokens[dbusID], func() { theBackend.h.NotificationClicked(id) })
-			delete(notificationTokens, dbusID)
+		id, ok := notifications[dbusID]
+		if !ok {
+			return
 		}
+		child = gVariantGetChildValue(params, 1)
+		key := goStr(gVariantGetString(child, nil))
+		gVariantUnref(child)
+		token := notificationTokens[dbusID]
+		delete(notificationTokens, dbusID)
+		action, isAction := strings.CutPrefix(key, notifyActionPrefix)
+		if !isAction {
+			withActivationToken(token, func() { theBackend.h.NotificationClicked(id) })
+			return
+		}
+		i := slices.IndexFunc(notificationActions[dbusID], func(a platform.NotificationAction) bool { return a.ID == action })
+		foreground := i >= 0 && notificationActions[dbusID][i].Foreground
+		theBackend.RemoveNotification(id)
+		if !foreground {
+			token = ""
+		}
+		withActivationToken(token, func() { theBackend.h.NotificationAction(id, action) })
 	}
 }
 
@@ -941,7 +1074,10 @@ func (b *Backend) showNotification(n *platform.Notification) error {
 		gDBusConnectionSignalSubscribe(conn, cs("org.freedesktop.Notifications"), cs("org.freedesktop.Notifications"),
 			cs("ActivationToken"), cs("/org/freedesktop/Notifications"), nil, 0, cbNotification, 0, 0)
 	}
-	actions := []ptr{gVariantNewString(cs("default")), gVariantNewString(cs("Open"))}
+	var actions []ptr
+	for _, s := range notifyActions(n.Actions) {
+		actions = append(actions, gVariantNewString(cs(s)))
+	}
 	var hints []ptr
 	if n.Silent {
 		hints = append(hints, gVariantNewDictEntry(gVariantNewString(cs("suppress-sound")), gVariantNewVariant(gVariantNewBoolean(true))))
@@ -952,16 +1088,12 @@ func (b *Backend) showNotification(n *platform.Notification) error {
 		}
 	}
 	hintArray := vardict(hints...)
-	body := n.Body
-	if n.Subtitle != "" {
-		body = n.Subtitle + "\n" + body
-	}
 	params := tuple(
 		gVariantNewString(cs(appName())),
 		gVariantNewUint32(notifyDBusIDs[n.ID]),
 		gVariantNewString(cs("")),
 		gVariantNewString(cs(n.Title)),
-		gVariantNewString(cs(body)),
+		gVariantNewString(cs(notificationBody(n))),
 		gVariantNewArray(0, unsafe.Pointer(&actions[0]), uintptr(len(actions))),
 		hintArray,
 		gVariantNewInt32(-1),
@@ -976,7 +1108,39 @@ func (b *Backend) showNotification(n *platform.Notification) error {
 	gVariantUnref(res)
 	notifications[dbusID] = n.ID
 	notifyDBusIDs[n.ID] = dbusID
+	if len(n.Actions) > 0 {
+		notificationActions[dbusID] = slices.Clone(n.Actions)
+	} else {
+		delete(notificationActions, dbusID)
+	}
 	return nil
+}
+
+// bodyEscaper escapes the characters that have a meaning in markup.
+var bodyEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// notificationBody returns Notify's body: the notification's subtitle and
+// text, shown as they are. A server with the capability "body-markup" reads
+// the body as markup, and may drop what is none, so it gets them escaped;
+// one without it would show the escapes. It is asked each time there is
+// something to escape, as another may have taken its place.
+func notificationBody(n *platform.Notification) string {
+	body := n.Body
+	if n.Subtitle != "" {
+		body = n.Subtitle + "\n" + body
+	}
+	if !strings.ContainsAny(body, "&<>") {
+		return body
+	}
+	res, err := dbusCall("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "GetCapabilities", 0, "(as)")
+	if err != nil {
+		return body
+	}
+	defer gVariantUnref(res)
+	if slices.Contains(childStrings(res, 0), "body-markup") {
+		body = bodyEscaper.Replace(body)
+	}
+	return body
 }
 
 func (b *Backend) RemoveNotification(id string) {
@@ -987,9 +1151,8 @@ func (b *Backend) RemoveNotification(id string) {
 	delete(notifyDBusIDs, id)
 	delete(notifications, dbusID)
 	delete(notificationTokens, dbusID)
-	if res, err := dbusCall("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "CloseNotification", tuple(gVariantNewUint32(dbusID)), ""); err == nil {
-		gVariantUnref(res)
-	}
+	delete(notificationActions, dbusID)
+	closeNotification(dbusID)
 }
 
 func (b *Backend) RemoveAllNotifications() {

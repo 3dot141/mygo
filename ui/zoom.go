@@ -114,9 +114,11 @@ func (e *engine) setZoom(z float32) {
 	}
 	zs := e.zoom
 	zs.z = z
+	e.hitDirty = true
 	e.changed(e.zoomSig)
 	e.setSize(zs.w, zs.h, zs.scale)
 	e.setInsets(zs.insets)
+	e.setReserved(e.reserved)
 	if bar, ok := e.bar.(*reactive.Signal[TitleBar]); ok {
 		if h, ok := e.host.(titleBarHost); ok {
 			e.handle(func() { bar.Set(e.titleBar(h)) })
@@ -247,6 +249,7 @@ func (e *engine) windowAccess(t *platform.AccessTree) *platform.AccessTree {
 	if e.zoomed() && t != nil {
 		for i := range t.Nodes {
 			t.Nodes[i].Bounds = e.toWindow(t.Nodes[i].Bounds)
+			t.Nodes[i].Visible = e.toWindow(t.Nodes[i].Visible)
 			for j := range t.Nodes[i].LineBoxes {
 				b := &t.Nodes[i].LineBoxes[j].Bounds
 				*b = e.toWindow(*b)

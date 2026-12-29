@@ -58,6 +58,32 @@ func TestInspectorCopiesAnElement(t *testing.T) {
 	}
 }
 
+// TestInspectorLeavesOutPointerKeys: the tree, what it copies and the find
+// bar leave out keys that are pointers, whose print is all they point to.
+func TestInspectorLeavesOutPointerKeys(t *testing.T) {
+	type task struct{ note string }
+	tasks := NewSignalFunc([]*task{{"secret"}}, nil)
+	tt, in := inspected(func() {
+		Column().Key("app").Children(func() {
+			For(tasks, func(k *task) *task { return k }, func(k *task) { Row().Key(k).Children(func() { Text("Milk") }) })
+		})
+	})
+	openInspector(tt, in)
+	if got := in.elementText(keyedNode(tt, "app")); !strings.Contains(got, "Milk") || strings.Contains(got, "secret") {
+		t.Errorf("the element copies as\n%s", got)
+	}
+	handle(func() { in.choose(keyedNode(tt, tasks.Peek()[0])) })
+	tt.Frame()
+	for _, s := range tt.Texts() {
+		if strings.Contains(s, "secret") {
+			t.Errorf("the inspector shows %q", s)
+		}
+	}
+	if got := in.findMatches("secret"); len(got) != 0 {
+		t.Errorf("secret finds %d elements", len(got))
+	}
+}
+
 func TestInspectorFinds(t *testing.T) {
 	tt, in := inspected(findView)
 	openInspector(tt, in)
@@ -94,6 +120,15 @@ func TestInspectorFinds(t *testing.T) {
 	tt.Frame()
 	if in.find.count.Peek() != 1 || tt.e.ext[in.selected()].label != "Spacer" {
 		t.Errorf("spacer: %d matches", in.find.count.Peek())
+	}
+	// With the bar already open and focus back in the tree, Cmd+F returns
+	// to the find field with its query selected to type over.
+	tt.e.setFocus(in.tree.id, true)
+	tt.Key(Cmd, KeyF)
+	tt.Type("deep")
+	tt.Frame()
+	if in.find.query.Peek() != "deep" {
+		t.Errorf("Cmd+F while open: query %q, want deep", in.find.query.Peek())
 	}
 }
 

@@ -32,6 +32,7 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/tsgen"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/protocol"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
@@ -88,6 +89,10 @@ func TestMain(m *testing.M) {
 				ControlDownload(url, path string, action platform.DownloadAction) error
 			}).ControlDownload(url, path, action)
 		}
+	}
+	if dir := os.Getenv("MYGO_TEST_FILE_DRAG_QUIT"); dir != "" {
+		quitDuringFileDrag(dir)
+		return
 	}
 	if os.Getenv("MYGO_TEST_STUCK_QUIT") == "1" {
 		stuckQuit()
@@ -232,6 +237,27 @@ func TestWindowIgnoreMouseEvents(t *testing.T) {
 	if through.IgnoresMouseEvents() {
 		t.Error("a destroyed window says it ignores the mouse")
 	}
+}
+
+func TestWindowContentProtection(t *testing.T) {
+	w, fw := testWindow(t, WindowOptions{})
+	if fw.ContentProtected() {
+		t.Error("content protection is on by default")
+	}
+	w.SetContentProtection(true)
+	if !fw.ContentProtected() {
+		t.Error("content protection is false after SetContentProtection(true)")
+	}
+	w.SetContentProtection(false)
+	if fw.ContentProtected() {
+		t.Error("content protection is true after SetContentProtection(false)")
+	}
+
+	protected, pfw := testWindow(t, WindowOptions{ContentProtection: true})
+	if !pfw.ContentProtected() {
+		t.Error("the backend's window made with ContentProtection is not protected")
+	}
+	protected.Destroy()
 }
 
 func TestWindowDefaults(t *testing.T) {
@@ -771,10 +797,10 @@ func TestCallLoneSurrogate(t *testing.T) {
 
 func TestUntrustedOriginsCannotCall(t *testing.T) {
 	bindForTest(t, "Trust", &testService{})
-	if err := Protocol.Handle("trusted", http.NotFoundHandler()); err != nil {
+	if err := protocol.Handle("trusted", http.NotFoundHandler()); err != nil {
 		t.Fatal(err)
 	}
-	defer Protocol.Unhandle("trusted")
+	defer protocol.Unhandle("trusted")
 	_, fw := readyWindow(t, WindowOptions{Page: PageOptions{TrustedOrigins: []string{"https://partner.example"}}})
 	cases := []struct {
 		url string
@@ -1385,6 +1411,19 @@ func TestEval(t *testing.T) {
 	if v, err := w.Page().Eval("void 0"); v != nil || err != nil {
 		t.Errorf("Eval undefined = %v, %v", v, err)
 	}
+	// Text cut in the middle of an emoji holds half of a surrogate pair,
+	// in what the code returns and in what it throws.
+	fw.AsyncFunction = func(string) (string, error) { return `{"ok":true,"v":["a\ud83d"]}`, nil }
+	if v, err := w.Page().Eval("cut"); err != nil || !reflect.DeepEqual(v, []any{"a\uFFFD"}) {
+		t.Errorf("Eval of a cut emoji = %q, %v", v, err)
+	}
+	if v, err := EvalAs[[]string](w.Page(), "cut"); err != nil || !slices.Equal(v, []string{"a\uFFFD"}) {
+		t.Errorf("EvalAs of a cut emoji = %q, %v", v, err)
+	}
+	fw.AsyncFunction = func(string) (string, error) { return `{"ok":false,"e":"a\ud83d"}`, nil }
+	if _, err := w.Page().Eval("cut"); !errors.As(err, &evalErr) || evalErr.Message != "a\uFFFD" {
+		t.Errorf("Eval throwing a cut emoji = %v", err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	fw.AsyncFunction = func(string) (string, error) { return "", fake.ErrNoReply }
@@ -1591,10 +1630,10 @@ func request(t *testing.T, fw *fake.Window, method, url string, body io.Reader) 
 }
 
 func TestProtocol(t *testing.T) {
-	if err := Protocol.Handle("http", http.NotFoundHandler()); err == nil {
+	if err := protocol.Handle("http", http.NotFoundHandler()); err == nil {
 		t.Error("registering http should fail")
 	}
-	if err := Protocol.Handle("Bad Scheme", http.NotFoundHandler()); err == nil {
+	if err := protocol.Handle("Bad Scheme", http.NotFoundHandler()); err == nil {
 		t.Error("invalid scheme should fail")
 	}
 	mux := http.NewServeMux()
@@ -1614,11 +1653,11 @@ func TestProtocol(t *testing.T) {
 		}
 	})
 	mux.HandleFunc("/panic", func(w http.ResponseWriter, r *http.Request) { panic("oops") })
-	if err := Protocol.Handle("test", mux); err != nil {
+	if err := protocol.Handle("test", mux); err != nil {
 		t.Fatal(err)
 	}
-	defer Protocol.Unhandle("test")
-	if !Protocol.IsHandled("TEST") {
+	defer protocol.Unhandle("test")
+	if !protocol.IsHandled("TEST") {
 		t.Error("IsHandled should be case-insensitive")
 	}
 
@@ -1661,12 +1700,12 @@ func TestProtocolCORS(t *testing.T) {
 	mux.HandleFunc("/own", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "https://cdn.example.com")
 	})
-	if err := Protocol.Handle("assets", mux); err != nil {
+	if err := protocol.Handle("assets", mux); err != nil {
 		t.Fatal(err)
 	}
-	defer Protocol.Unhandle("assets")
-	defer func(v bool) { schemeHosts = v }(schemeHosts)
-	schemeHosts = true // as on Windows
+	defer protocol.Unhandle("assets")
+	defer func(v bool, s string) { schemeHosts, schemeHostScheme = v, s }(schemeHosts, schemeHostScheme)
+	schemeHosts, schemeHostScheme = true, "http" // as on Windows
 	_, fw := testWindow(t, WindowOptions{Page: PageOptions{TrustedOrigins: []string{"https://app.example.com"}}})
 
 	send := func(method, path, origin string, extra http.Header) *recorder {
@@ -1717,6 +1756,32 @@ func TestProtocolCORS(t *testing.T) {
 		}
 	}
 
+	// On Android, custom schemes are served at https://<scheme>.localhost.
+	schemeHostScheme = "https"
+	for _, origin := range []string{
+		"https://mygo.localhost",
+		"https://assets.localhost",
+		"https://abc.assets.localhost",
+	} {
+		rec := send("GET", "/data", origin, nil)
+		if got := rec.header.Get("Access-Control-Allow-Origin"); got != origin {
+			t.Errorf("android %s: Access-Control-Allow-Origin = %q, want %q", origin, got, origin)
+		}
+	}
+	if got := send("GET", "/data", "http://mygo.localhost", nil).header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Errorf("http://mygo.localhost on android got Access-Control-Allow-Origin %q", got)
+	}
+	if rec := send("OPTIONS", "/data", "https://mygo.localhost", http.Header{
+		"Access-Control-Request-Method":  {"POST"},
+		"Access-Control-Request-Headers": {"content-type"},
+	}); rec.status != http.StatusNoContent ||
+		rec.header.Get("Access-Control-Allow-Origin") != "https://mygo.localhost" ||
+		rec.header.Get("Access-Control-Allow-Methods") != "POST" ||
+		rec.header.Get("Access-Control-Allow-Headers") != "content-type" {
+		t.Errorf("android preflight: %d %q %v", rec.status, rec.body.String(), rec.header)
+	}
+	schemeHostScheme = "http"
+
 	// Elsewhere, http://<scheme>.localhost is a server on the loopback
 	// interface, not the app.
 	schemeHosts = false
@@ -1766,7 +1831,7 @@ func TestProtocolBodyWriter(t *testing.T) {
 	const size = 640 << 10 // two and a half chunks
 	var written int
 	var writeErr error
-	if err := Protocol.HandleFunc("body", func(w http.ResponseWriter, r *http.Request) {
+	if err := protocol.HandleFunc("body", func(w http.ResponseWriter, r *http.Request) {
 		chunk := []byte(strings.Repeat("0123456789abcdef", 2048)) // 32 KiB
 		for written = 0; written < size; written += len(chunk) {
 			if _, writeErr = w.Write(chunk); writeErr != nil {
@@ -1776,7 +1841,7 @@ func TestProtocolBodyWriter(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	defer Protocol.Unhandle("body")
+	defer protocol.Unhandle("body")
 	_, fw := testWindow(t, WindowOptions{})
 	serve := func(rec *bodyRecorder) {
 		t.Helper()
@@ -1864,13 +1929,13 @@ func TestFrontend(t *testing.T) {
 	}
 
 	// The app's own handler wins.
-	if err := Protocol.Handle("mygo", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "own") })); err != nil {
+	if err := protocol.Handle("mygo", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "own") })); err != nil {
 		t.Fatal(err)
 	}
 	if rec := request(t, fw, "GET", "mygo://localhost/app.js", nil); rec.body.String() != "own" {
 		t.Errorf("app handler: %q", rec.body.String())
 	}
-	Protocol.Unhandle("mygo")
+	protocol.Unhandle("mygo")
 
 	// During mygo dev, the dev server.
 	t.Setenv("MYGO_DEV_URL", "http://192.168.1.2:5173")
@@ -1898,10 +1963,10 @@ func TestFileServer(t *testing.T) {
 		"index.html":    {Data: []byte("<!doctype html>index")},
 		"assets/app.js": {Data: []byte("console.log(1)")},
 	}
-	if err := Protocol.Handle("fs", FileServer(fsys)); err != nil {
+	if err := protocol.Handle("fs", protocol.FileServer(fsys)); err != nil {
 		t.Fatal(err)
 	}
-	defer Protocol.Unhandle("fs")
+	defer protocol.Unhandle("fs")
 	_, fw := testWindow(t, WindowOptions{})
 	for url, want := range map[string]string{
 		"fs://localhost/":              "<!doctype html>index",
@@ -2558,9 +2623,9 @@ func TestEndSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	for mode, want := range map[string]string{
-		"fresh": "before true\nclose\nwill true\nquit\nended\n",
+		"fresh": "before true\nclose true\nwill true\nquit\nended\n",
 		// The quit ran the sequence; its loop had not stopped yet.
-		"quit": "before false\nclose\nwill false\nquit\nended\n",
+		"quit": "before false\nclose true\nwill false\nquit\nended\n",
 	} {
 		cmd := exec.Command(exe, "-test.run=^$")
 		cmd.Env = append(os.Environ(), "MYGO_TEST_END_SESSION="+mode)
@@ -2594,7 +2659,7 @@ func endSession(mode string) {
 	App.WhenReady(func() {
 		w := NewWindow(WindowOptions{})
 		w.OnClose(func(e *CloseEvent) {
-			fmt.Println("close")
+			fmt.Println("close", e.Quitting)
 			if mode == "fresh" {
 				e.PreventDefault()
 			}

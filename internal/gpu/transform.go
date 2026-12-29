@@ -36,19 +36,36 @@ func (b *Builder) prepare(in *Instance, m scene.Affine, c *clip) bool {
 	if c.scissor.Empty() || in.Rect[2] <= 0 || in.Rect[3] <= 0 {
 		return false
 	}
+	if !m.Set && !c.masked {
+		in.Transform0 = [4]float32{1, 0, 0, 0}
+		in.Transform1 = [4]float32{0, 1, 0, 0}
+		in.Transform2 = [4]float32{}
+		in.Clip = [4]float32{c.rect.X, c.rect.Y, c.rect.W, c.rect.H}
+		in.ClipRadii = c.radii
+		return true
+	}
+	return b.prepareSlow(in, m, c)
+}
+
+func (b *Builder) prepareSlow(in *Instance, m scene.Affine, c *clip) bool {
 	if m.Set {
-		if _, ok := m.Inverse(); !ok {
+		if m.A == 1 && m.B == 0 && m.C == 0 && m.D == 1 && m.G == 0 && m.H == 0 {
+			if m.X-m.X != 0 || m.Y-m.Y != 0 {
+				return false
+			}
+		} else if _, ok := m.Inverse(); !ok {
 			return false
 		}
-	}
-	in.Transform0, in.Transform1, in.Transform2 = [4]float32{1, 0, 0, 0}, [4]float32{0, 1, 0, 0}, [4]float32{}
-	if m.Set {
 		in.Transform0 = [4]float32{m.A, m.C, m.X, 1}
 		in.Transform1 = [4]float32{m.B, m.D, m.Y, 0}
 		in.Transform2 = [4]float32{m.G, m.H, 0, 0}
 		if m.Behind {
 			in.Transform2[2] = 1 // the divisor's constant term is -1
 		}
+	} else {
+		in.Transform0 = [4]float32{1, 0, 0, 0}
+		in.Transform1 = [4]float32{0, 1, 0, 0}
+		in.Transform2 = [4]float32{}
 	}
 	in.Clip, in.ClipRadii = rect(c.rect), c.radii
 	if !c.masked {
@@ -402,13 +419,15 @@ func (b *Builder) clipTexture(c *clip, shapes []scene.ClipShape) uintptr {
 // out of a cover to fill the window allocated 190 MB in 40 frames
 // (egoist/mygo-music#55). A side that outgrows it doubles, up to the
 // frame's size, and a clip that shrinks to less than a quarter of it
-// takes its own size.
+// takes its own size, as one a pixel across does where had is wider: a
+// gradient's strip (linearClipTexture) covers nothing past that pixel,
+// and the shader samples the mask's whole width.
 func maskArea(area image.Rectangle, had *scene.Image, frame Scissor) image.Rectangle {
 	if had == nil || had.W <= 0 || had.H <= 0 {
 		return area
 	}
 	w, h := area.Dx(), area.Dy()
-	if 4*w*h < had.W*had.H {
+	if 4*w*h < had.W*had.H || w == 1 && had.W > 1 || h == 1 && had.H > 1 {
 		return area
 	}
 	grow := func(n, was, most int) int {

@@ -100,6 +100,7 @@ func (el Element) DragWindow() Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
 		e.n(id).flags |= flagDragWindow
+		e.hitDirty = true
 		e.windowControls()
 	}
 	return el
@@ -165,15 +166,15 @@ func (e *engine) windowControls() *windowControls {
 // finger scrolls instead.
 func (e *engine) dragRegionAt(p Point) bool {
 	drag := false
-	for id := e.deepHit(p); id != 0; id = e.n(id).parent {
+	for id := e.pressHit(p); id != 0; id = e.n(id).parent {
 		n := e.n(id)
 		if x := e.ext[id]; x != nil {
 			sx, sy := e.style(id).scrolls()
-			if sy && x.contentH > n.h || sx && x.contentW > n.w {
+			if sy && x.scroll.contentH > n.h || sx && x.scroll.contentW > n.w {
 				return false
 			}
-			if x.virt != nil {
-				if _, content, view := x.virt.bar(); content > view {
+			if x.scroll.virt != nil {
+				if _, content, view := x.scroll.virt.bar(); content > view {
 					return false
 				}
 			}

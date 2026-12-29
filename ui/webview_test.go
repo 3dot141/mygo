@@ -336,7 +336,7 @@ func TestWebViewAccess(t *testing.T) {
 	tt := NewTester(func() {
 		WebView(page).Style(style.Grow(1)).Label("Docs")
 	}, 300, 200)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	found := false
 	for _, n := range tree.Nodes {
 		if n.WebView == page.n {
@@ -432,4 +432,103 @@ func TestWebViewScaled(t *testing.T) {
 	if !ok || p.Frame != (platform.RectF{X: 60, Y: 50, W: 140, H: 100}) || p.Width != 280 || p.Height != 200 || p.Clip.W != 140 {
 		t.Errorf("scaled by half, placed %+v", p)
 	}
+}
+
+type testSizedNative struct {
+	testNative
+	w, h int32
+}
+
+func (n *testSizedNative) ContentSize() (int32, int32) { return n.w, n.h }
+
+// When a foreign native view's backing swap chain resizes asynchronously
+// after layout, a repaint frame refreshes its placement even when its box
+// did not move again.
+func TestNativeViewContentSizeChange(t *testing.T) {
+	v := &fakeView{h: 0x5678}
+	native := &testSizedNative{w: 400, h: 300}
+	var el Element
+	tt := NewTester(func() {
+		el = Box().Style(fill).Children(func() {
+			NativeView(v).Style(fill)
+		})
+	}, 200, 300)
+	tt.h.plat.embed = func(h uintptr, _ func()) platform.WebView {
+		return native
+	}
+	tt.e.webs().dirty = true
+	tt.e.mark(tt.e.root, dirtyPaint)
+	tt.Frame()
+	if len(tt.h.plat.placed) != 1 {
+		t.Fatalf("initial placed = %d, want 1", len(tt.h.plat.placed))
+	}
+	tt.h.plat.placed = nil
+	// Unchanged ContentSize on repaint does not re-place.
+	el.Repaint()
+	tt.Frame()
+	if tt.h.plat.placed != nil {
+		t.Fatalf("unchanged content size re-placed: %+v", tt.h.plat.placed)
+	}
+	// Resized ContentSize on repaint triggers re-placement.
+	native.w, native.h = 200, 300
+	el.Repaint()
+	tt.Frame()
+	if len(tt.h.plat.placed) != 1 || tt.h.plat.placed[0].WebView != native {
+		t.Fatalf("after content resize placed = %+v, want 1 placement", tt.h.plat.placed)
+	}
+}
+
+type orderHost struct {
+	*testHost
+	log []string
+}
+
+func (h *orderHost) present(s *scene.Scene) {
+	h.log = append(h.log, "present")
+	h.testHost.present(s)
+}
+
+func (h *orderHost) placeWebViews(list []platform.WebViewPlacement) {
+	h.log = append(h.log, "place")
+	h.testHost.placeWebViews(list)
+}
+
+// Growing a placed web view places it before present so the underlying visuals
+// expand before the enlarged hole shows; shrinking or shifting places after
+// present, and each frame calls placeWebViews at most once (#2870).
+func TestWebViewPlaceOrder(t *testing.T) {
+	page := newTestWebView()
+	top := NewSignal(float32(20))
+	height := NewSignal(float32(100))
+	tt := NewTester(func() {
+		Box().Style(fill).Children(func() {
+			WebView(page).Style(style.Dynamic(func() style.Attr {
+				return style.Of(style.Position(style.Absolute), style.Left(0), style.Top(top.Get()), style.Width(200), style.Height(height.Get()))
+			}))
+		})
+	}, 400, 300)
+	oh := &orderHost{testHost: tt.h}
+	tt.e.host = oh
+	check := func(name string, want []string) {
+		t.Helper()
+		oh.log = nil
+		tt.Frame()
+		if len(oh.log) != len(want) {
+			t.Fatalf("%s: order %v, want %v", name, oh.log, want)
+		}
+		for i := range want {
+			if oh.log[i] != want[i] {
+				t.Fatalf("%s: order %v, want %v", name, oh.log, want)
+			}
+		}
+	}
+	height.Set(180)
+	check("grow", []string{"place", "present"})
+	height.Set(100)
+	check("shrink", []string{"present", "place"})
+	top.Set(60)
+	check("shift", []string{"present", "place"})
+	top.Set(20)
+	height.Set(200)
+	check("expand both ends", []string{"place", "present"})
 }

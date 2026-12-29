@@ -18,8 +18,10 @@ type rowHeights struct {
 	// ids are the indexes of the blocks with measured rows, in order.
 	ids    []int
 	blocks []*heights
-	// def is the estimate while no row is measured.
+	// def is the typical row height EstimatedRowHeight set, if any.
 	def float64
+	// hasDef reports that EstimatedRowHeight set def.
+	hasDef bool
 	// psum and pcount sum the heights and the counts of measured rows of
 	// the blocks before each, up to date unless dirty.
 	psum   []float64
@@ -100,19 +102,30 @@ func (hs *rowHeights) knownHeight(i int, gen uint32, width float32) (float64, bo
 
 // height returns the height of row i, measured or estimated.
 func (hs *rowHeights) height(i int) float64 {
+	return hs.heightWith(i, hs.estimate())
+}
+
+// heightWith returns row i's measured height, or est when it is not measured.
+func (hs *rowHeights) heightWith(i int, est float64) float64 {
 	if k, ok := hs.block(i / heightBlock); ok {
 		if blk := hs.blocks[k]; blk.known&(1<<(i%heightBlock)) != 0 {
 			return float64(blk.h[i%heightBlock])
 		}
 	}
-	return hs.estimate()
+	return est
 }
 
 // top returns how far below the top of row 0 row i starts, with gap
 // between rows.
 func (hs *rowHeights) top(i int, gap float64) float64 {
+	return hs.topWith(i, gap, hs.estimate())
+}
+
+// topWith returns where row i starts like top, taking each row not measured
+// to be est high.
+func (hs *rowHeights) topWith(i int, gap, est float64) float64 {
+	hs.index()
 	i = max(0, min(i, hs.n))
-	est := hs.estimate()
 	b, j := i/heightBlock, i%heightBlock
 	k, ok := hs.block(b)
 	y := hs.psum[k] + float64(b*heightBlock-hs.pcount[k])*est
@@ -129,6 +142,17 @@ func (hs *rowHeights) top(i int, gap float64) float64 {
 		y += float64(j) * est
 	}
 	return y + float64(i)*gap
+}
+
+// glideEstimate is the height a smooth ScrollTo takes rows it has not
+// measured to be: the one EstimatedRowHeight set when it was set, rather than
+// the average of measured rows, which one tall row such as a header skews;
+// else the average.
+func (hs *rowHeights) glideEstimate() float64 {
+	if hs.hasDef && hs.def > 0 {
+		return hs.def
+	}
+	return hs.estimate()
 }
 
 // rowAt returns the row at y below the top of row 0, with its gap.
@@ -211,12 +235,37 @@ func (hs *rowHeights) resize(n int) {
 // or went above them, forgetting those that go past the ends.
 func (hs *rowHeights) shift(d int) {
 	ids, blocks := hs.ids, hs.blocks
-	hs.ids, hs.blocks = nil, nil
-	for k, blk := range blocks {
-		for at := range heightBlock {
-			if blk.known&(1<<at) != 0 {
-				hs.setE(ids[k]*heightBlock+at+d, blk.h[at], ^uint32(0), 0)
+	hs.ids = make([]int, 0, len(ids)+1)
+	hs.blocks = make([]*heights, 0, len(ids)+1)
+	// A uniform shift preserves order. Append blocks as we reach them,
+	// accumulating each total in row order, just as total does.
+	var dst *heights
+	free := blocks[:0]
+	for k, src := range blocks {
+		values, mask := src.h, src.known
+		// Only reuse blocks whose heights we have already read.
+		free = append(free, src)
+		for ; mask != 0; mask &= mask - 1 {
+			at := bits.TrailingZeros64(mask)
+			i := ids[k]*heightBlock + at + d
+			if i < 0 || i >= hs.n {
+				continue
 			}
+			b, j := i/heightBlock, i%heightBlock
+			if dst == nil || hs.ids[len(hs.ids)-1] != b {
+				if n := len(free); n > 0 {
+					dst, free = free[n-1], free[:n-1]
+					*dst = heights{}
+				} else {
+					dst = new(heights)
+				}
+				hs.ids = append(hs.ids, b)
+				hs.blocks = append(hs.blocks, dst)
+			}
+			dst.known |= 1 << j
+			dst.h[j] = values[at]
+			dst.gen[j] = ^uint32(0) // estimate only, as in set
+			dst.sum += float64(values[at])
 		}
 	}
 	hs.dirty = true

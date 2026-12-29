@@ -293,7 +293,7 @@ func TestRouterFades(t *testing.T) {
 	}
 	page := tt.e.n(tt.find("Settings")).parent // the page, in its frame
 	frame := tt.e.n(page).parent
-	if o, ok := tt.e.ext[frame].motion.style.Opacity.Value(); o >= 1 || !ok {
+	if o, ok := tt.e.ext[frame].more.motion.style.Opacity.Value(); o >= 1 || !ok {
 		t.Errorf("the page does not fade in: %v", o)
 	}
 	tt.Advance(fadeTime)
@@ -457,22 +457,22 @@ func TestRouterAnnouncesTitle(t *testing.T) {
 			})
 		})
 	}, 400, 300)
-	if a := tt.Access().Announcements; len(a) != 0 {
+	if a := tt.accessTree().Announcements; len(a) != 0 {
 		t.Errorf("the first page is announced: %q", a)
 	}
 	tt.Key(0, KeyTab) // to the button
 	tt.Key(0, KeyEnter)
-	if a := tt.Access().Announcements; !slices.Equal(a, []string{"Settings"}) {
+	if a := tt.accessTree().Announcements; !slices.Equal(a, []string{"Settings"}) {
 		t.Errorf("announced %q", a)
 	}
 	tt.Frame()
-	if a := tt.Access().Announcements; len(a) != 0 {
+	if a := tt.accessTree().Announcements; len(a) != 0 {
 		t.Errorf("announced again: %q", a)
 	}
 	r.Back()
 	tt.Advance(time.Second)
 	tt.Click("Profile")
-	if a := tt.Access().Announcements; len(a) != 0 {
+	if a := tt.accessTree().Announcements; len(a) != 0 {
 		t.Errorf("the focus went into the page, which was announced: %q", a)
 	}
 }
@@ -698,7 +698,7 @@ func TestRouterPageSlideFade(t *testing.T) {
 			side = -1
 		}
 		opacity := func(s string) float32 {
-			o, ok := tt.e.ext[tt.e.n(tt.e.n(tt.find(s)).parent).parent].motion.style.Opacity.Value()
+			o, ok := tt.e.ext[tt.e.n(tt.e.n(tt.find(s)).parent).parent].more.motion.style.Opacity.Value()
 			if !ok {
 				return 1
 			}
@@ -826,5 +826,23 @@ func TestRouterReplaceForward(t *testing.T) {
 	tt.Frame()
 	if tt.HasText("Settings") || shownX(tt, "All notes") != 0 {
 		t.Errorf("ReplaceForward under PageAuto should fade in place: %q at %v", tt.Texts(), shownX(tt, "All notes"))
+	}
+}
+
+func TestRouterResetSlide(t *testing.T) {
+	r := NewRouter("/notes")
+	r.Transition = PageSlide
+	tt := transitionTester(r)
+	defer tt.Close()
+	r.Push("/notes/1")
+	tt.Advance(time.Second)
+	r.Reset("/settings")
+	tt.Frame()
+	if !tt.HasText("Note 1") || shownX(tt, "Settings") <= 0 {
+		t.Fatalf("reset should slide Settings in over Note 1: %q", tt.Texts())
+	}
+	tt.Advance(time.Second)
+	if tt.HasText("Note 1") || shownX(tt, "Settings") != 0 || r.CanGoBack() {
+		t.Fatalf("after reset: %q, back %v", tt.Texts(), r.CanGoBack())
 	}
 }

@@ -69,6 +69,7 @@ func TestPenSampleAxes(t *testing.T) {
 		want := pointerSample{kind: platform.PointerPen, at: point{10, 20}, time: 2.5}
 		if mask&penMaskPressure != 0 {
 			want.pressure = 0.75
+			want.pressureKnown = true
 		}
 		if mask&penMaskTiltX != 0 {
 			want.tiltX = -90
@@ -82,6 +83,13 @@ func TestPenSampleAxes(t *testing.T) {
 		if got != want {
 			t.Errorf("mask %#x: %+v, want %+v", mask, got, want)
 		}
+	}
+	zero := pointerPenInfo{Info: pointerInfo{Pixel: point{10, 20}, PerformanceCount: 25_000}, Mask: penMaskPressure, Pressure: 0}
+	if got := penSample(&zero, 10_000_000); !got.pressureKnown || got.pressure != 0 {
+		t.Errorf("zero pressure with penMaskPressure: %+v, want pressureKnown=true, pressure=0", got)
+	}
+	if ev := (&pointerSample{kind: platform.PointerPen, pressureKnown: true}).event(platform.PointerMove, 1, 2); !ev.PressureKnown || ev.Pressure != 0 {
+		t.Errorf("zero pressure event: %+v, want PressureKnown=true, Pressure=0", ev)
 	}
 }
 
@@ -311,15 +319,23 @@ func TestMousePointerSampleTime(t *testing.T) {
 
 func TestTouchPointerSampleTime(t *testing.T) {
 	h := &penSampleHandler{}
-	s := &surface{w: &window{h: h}, sample: pointerSample{kind: platform.PointerTouch, time: 12.75}}
-	s.sendTouch([]platform.SurfaceEvent{{Kind: platform.PointerMove}, {Kind: platform.PointerUp}}, 0.5, 123, 12.75)
-	if len(h.events) != 2 {
-		t.Fatalf("got %d touch pointer events, want 2", len(h.events))
-	}
+	s := &surface{w: &window{h: h, opts: &platform.WindowOptions{}}, sample: pointerSample{kind: platform.PointerTouch, time: 12.75}}
+	const flags = pointerMessageFlagPrimary | pointerMessageFlagInContact
+	s.fingerMessage(wmPointerDown, uintptr(flags)<<16|7, 10, 10, 0.5, 123)
+	s.fingerMessage(wmPointerUpdate, uintptr(pointerMessageFlagInContact)<<16|7, 20, 10, 0.5, 130)
+	s.fingerMessage(wmPointerUp, 7, 20, 10, 0.5, 140)
+	var n int
 	for _, got := range h.events {
-		if got.Time != 12.75 || got.Pointer != platform.PointerTouch {
+		if got.Kind < platform.PointerMove || got.Kind > platform.PointerUp {
+			continue
+		}
+		n++
+		if got.Time != 12.75 || got.TouchTime != 12.75/1000 || got.Pointer != platform.PointerTouch || !got.Touch {
 			t.Errorf("touch pointer lost its sample time: %+v", got)
 		}
+	}
+	if n != 4 {
+		t.Errorf("got %d touch pointer events, want a move and a press, a move, a release: %+v", n, h.events)
 	}
 }
 

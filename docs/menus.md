@@ -374,7 +374,8 @@ What each platform does:
   Translate, Services and the spelling suggestions keep working. WebKit
   tells nothing of what was clicked: MyGo's runtime reports it from the
   page's `contextmenu` event, in the page's own document, so a click in a
-  frame tells nothing and `FrameURL` stays empty.
+  frame tells nothing and `FrameURL` stays empty. Builds with
+  `mygo_appstore` have no items that download.
 - **Linux** changes WebKitGTK's menu in place. WebKitGTK tells the link,
   the image, the media and whether the element is editable, and the page
   the selection. The app's items show no shortcut or icon, radio items show
@@ -441,6 +442,24 @@ the tray with `SetIcon`, `SetMenu`, `SetToolTip` and, on macOS,
 The items of a tray's menu can show [icons](#icons), as a country's flag
 beside each server, and change as the items of any menu do: the menu
 shows their state the next time it opens.
+
+A menu that shows live state, as the latency of each server or a list
+sorted by use, is best made as it opens rather than pushed with `SetMenu`
+while it is closed: `OnMenuWillOpen` runs on the main thread as the menu
+opens, and the menu it sets is the one that shows.
+
+```go
+tray.OnMenuWillOpen(func() {
+	tray.SetMenu(buildMenu()) // items with the same IDs each time
+})
+```
+
+On macOS (as AppKit is about to show the menu) and Windows the menu waits
+for it. On Linux the panel shows the menu it has and asks the app as it
+opens it (dbusmenu's `AboutToShow`), then shows the changes: give the
+items made again the same `MenuItem.ID`, so that they keep their places
+and an open menu stays open. It isn't called for an icon without a menu;
+build a menu with `PopUpMenu` in `OnRightClick` for that.
 
 A title that shows a changing number, such as a network speed, should
 keep its width, or the item grows and shrinks and the icon and the items
@@ -545,15 +564,12 @@ every icon again, so an app never needs to rebuild its tray.
 A tray icon does not keep the app running: the app quits when its last
 window closes ([Quitting](app.md#quitting)). To close a window to the
 tray, hide it instead, which keeps the window and the app. A quit, as the
-tray menu's `RoleQuit`, starts before the windows close, so `OnClose` can
-tell the closes it makes from the user's:
+tray menu's `RoleQuit`, closes the windows too, and one kept open cancels
+it: `CloseEvent.Quitting` tells those closes from the user's:
 
 ```go
-var quitting bool // OnBeforeQuit and OnClose run on the main thread
-mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { quitting = true })
-
 win.OnClose(func(e *mygo.CloseEvent) {
-	if !quitting {
+	if !e.Quitting {
 		e.PreventDefault()
 		win.Hide()
 	}
@@ -609,8 +625,8 @@ Modifiers:
 
 Keys:
 
-- a character: a letter, a digit or a sign such as `,` or `/` (`Plus` for
-  `+`);
+- a character: a letter, a digit or a sign such as `,` or `/` (`Comma` for
+  `,` and `Plus` for `+`);
 - `F1` to `F24`;
 - `Enter` (`Return`), `Tab`, `Space`, `Backspace`, `Delete` (`Del`),
   `Insert` (`Ins`), `Escape` (`Esc`);

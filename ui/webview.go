@@ -112,7 +112,8 @@ type PlatformView interface {
 	// IDCompositionVisual::SetContent takes: an IDXGISwapChain1 made with
 	// CreateSwapChainForComposition, which is scaled to the element, or an
 	// IDCompositionSurface), which the window holds a reference to while
-	// it shows it; the app draws it.
+	// it shows it; the app draws it. A swap chain the app resizes is
+	// scaled again in the next frame, which Element.Repaint asks for.
 	NativeView() uintptr
 }
 
@@ -170,8 +171,9 @@ type webElem struct {
 	v   NativeWebView
 	// native is the web view's native side, as the last placement found
 	// it; opacity how opaque the hole painted it.
-	native  platform.WebView
-	opacity float32
+	native             platform.WebView
+	opacity            float32
+	contentW, contentH int32
 	// faded says an element around it, or it, faded out whole in the
 	// frame that painted it last, which painted no hole.
 	faded bool
@@ -206,6 +208,7 @@ func (e *engine) webs() *webViews {
 	}
 	w := &webViews{e: e, dirty: true}
 	e.web = w
+	e.beforeFrame(w.placeGrowing)
 	e.afterFrame(w.place)
 	e.on(platform.WebViewPress, w.press)
 	e.on(platform.WebViewKey, w.key)
@@ -225,14 +228,14 @@ func (w *webViews) show(id nodeID, v NativeWebView) {
 	x := e.x(id)
 	x.widget = we
 	x.role = platform.RoleGroup
-	x.draw = func(p *Painter, r Rect) { w.hole(p, we, r) }
-	x.onTabIn = func(back bool) {
+	x.moreOf().draw = func(p *Painter, r Rect) { w.hole(p, we, r) }
+	x.moreOf().onTabIn = func(back bool) {
 		if n := w.native(we); n != nil {
 			n.TabInto(back)
 		}
 	}
-	x.accessIn = func(t *platform.AccessTree, parent int) { w.access(we, t, parent) }
-	x.gone = func() {
+	x.accOf().accessIn = func(t *platform.AccessTree, parent int) { w.access(we, t, parent) }
+	x.moreOf().gone = func() {
 		w.elems = slices.DeleteFunc(w.elems, func(o *webElem) bool { return o == we })
 		w.dirty = true
 		e.wake()
@@ -281,7 +284,7 @@ func (w *webViews) hole(p *Painter, we *webElem, r Rect) {
 	// At the painter's opacity, which add gives it.
 	p.add(scene.Op{Kind: scene.OpHole, Rect: p.snap(b), Radii: e.holeRadii(we.id, r, p.scale), Continuous: continuousCorners})
 	// Nothing over the page is opaque (Painter.covered).
-	p.holes = append(p.holes, holeRect(p.s.Ops[len(p.s.Ops)-1], p.scale))
+	p.addHole(p.s.Ops[len(p.s.Ops)-1])
 	we.faded = false
 	if p.copying {
 		// A copy, as the one a drag paints under the pointer, tells
@@ -335,30 +338,44 @@ func (e *engine) holeRadii(id nodeID, r Rect, scale float32) [4]float32 {
 	return radii
 }
 
+// placeGrowing places web views before the frame presents when every
+// already-placed view stays covered by its new clip and at least one grows,
+// so the underlying visuals expand before the frame opens a larger hole (#2870).
+func (w *webViews) placeGrowing() { w.placePhase(true) }
+
 // place tells the window where the frame shows its web views, in the
 // order they paint, unless it is where the last frame showed them. Only
 // frames that moved boxes make the placements again.
-func (w *webViews) place() {
+func (w *webViews) place() { w.placePhase(false) }
+
+func (w *webViews) placePhase(growingOnly bool) {
 	e := w.e
 	if len(w.views) > 0 {
 		w.views = slices.DeleteFunc(w.views, func(p *platformView) bool { return p.gone })
 	}
 	if !w.dirty && w.moved == e.moved {
-		// Nothing moved; a web view destroyed or given to another window
-		// since leaves all the same.
+		// Nothing moved; a web view destroyed, given to another window,
+		// or whose swap chain resized since makes placement run again.
 		for _, we := range w.shown {
-			if w.native(we) != we.native {
+			n := w.native(we)
+			if n != we.native {
 				w.dirty = true
 				break
+			}
+			if cs, ok := n.(platform.ContentSizeWebView); ok {
+				if cw, ch := cs.ContentSize(); cw != we.contentW || ch != we.contentH {
+					w.dirty = true
+					break
+				}
 			}
 		}
 		if !w.dirty {
 			return
 		}
 	}
-	w.dirty, w.moved = false, e.moved
 	h, ok := e.host.(webHost)
 	if !ok {
+		w.dirty, w.moved = false, e.moved
 		return
 	}
 	elems := slices.Clone(w.elems)
@@ -373,6 +390,8 @@ func (w *webViews) place() {
 	})
 	var list []platform.WebViewPlacement
 	var shown []*webElem
+	var sizes [][2]int32
+	contentChanged := false
 	for _, we := range elems {
 		if !e.alive(we.id, we.gen) || !e.shown(we.id) || !e.n(we.id).painted && !we.faded {
 			continue
@@ -381,6 +400,13 @@ func (w *webViews) place() {
 		we.native = n
 		if n == nil {
 			continue
+		}
+		cw, ch := we.contentW, we.contentH
+		if cs, ok := n.(platform.ContentSizeWebView); ok {
+			if nw, nh := cs.ContentSize(); nw != cw || nh != ch {
+				cw, ch = nw, nh
+				contentChanged = true
+			}
 		}
 		b := e.contentBox(we.id)
 		clip := e.clipOf(we.id).Intersect(b)
@@ -415,14 +441,53 @@ func (w *webViews) place() {
 		p.Covers = covers
 		list = append(list, p)
 		shown = append(shown, we)
+		sizes = append(sizes, [2]int32{cw, ch})
 	}
-	w.shown = shown
 	e.windowWebViews(list)
-	if slices.EqualFunc(list, w.placed, samePlacement) {
+	if !contentChanged && slices.EqualFunc(list, w.placed, samePlacement) {
+		w.dirty, w.moved = false, e.moved
+		w.shown = shown
 		return
 	}
+	if growingOnly && !placementsGrow(w.placed, list) {
+		if contentChanged {
+			w.dirty = true
+		}
+		return
+	}
+	for i, we := range shown {
+		we.contentW, we.contentH = sizes[i][0], sizes[i][1]
+	}
+	w.dirty, w.moved = false, e.moved
+	w.shown = shown
 	w.placed = list
 	h.placeWebViews(list)
+}
+
+func placementsGrow(old, next []platform.WebViewPlacement) bool {
+	if len(old) == 0 || len(next) < len(old) {
+		return false
+	}
+	expanded := len(next) > len(old)
+	for _, o := range old {
+		idx := slices.IndexFunc(next, func(n platform.WebViewPlacement) bool { return n.WebView == o.WebView })
+		if idx < 0 {
+			return false
+		}
+		n := next[idx]
+		if n.Opacity < o.Opacity || !rectFCovers(n.Clip, o.Clip) {
+			return false
+		}
+		if !rectFCovers(o.Clip, n.Clip) {
+			expanded = true
+		}
+	}
+	return expanded
+}
+
+func rectFCovers(outer, inner platform.RectF) bool {
+	return outer.X <= inner.X && outer.Y <= inner.Y &&
+		outer.X+outer.W >= inner.X+inner.W && outer.Y+outer.H >= inner.Y+inner.H
 }
 
 // samePlacement reports whether a and b place a web view alike.

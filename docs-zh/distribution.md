@@ -53,6 +53,8 @@ export default defineConfig({
 
 图标是 `resources/icon.png`，或配置里的 `icon`：一个正方形 PNG，最好是 1024×1024。`mygo build` 把它做成 macOS 的 `.icns`、Windows 可执行文件的图标资源，以及 Linux 桌面条目的图标。在同一目录下，同名但带 `-dev` 的文件（`resources/icon-dev.png`）如果存在，就是 `mygo dev` 构建的开发版应用的图标，用来在 Dock 或任务栏中与正式应用区分开；它不会随应用发布。
 
+在 Windows 上，可将 `windows.icon` 设为 `.ico` 文件（如 `art/app.ico`），为任务栏单独绘制小尺寸图标。可执行文件、安装器和卸载器会使用其中的图像，替代从 PNG 生成的图标。如果同目录下有 `art/app-dev.ico`，`mygo dev` 会使用它。
+
 在 macOS 上，`macos.icon` 会添加一个资源目录，macOS 会优先使用它而不是 `.icns`：一个是 `actool` 编译出的 `Assets.car`，其中应用图标名为 `AppIcon`（或 `macos.infoPlist` 设置的 `CFBundleIconName`）；另一个是 Icon Composer `.icon`，即 macOS 26 的分层图标，由 `mygo build` 用 Xcode 26 或更高版本的 `actool` 编译，并用 `actool` 从中渲染出的 `.icns` 替代 PNG 生成的那份。在其他系统上构建，或者编译失败时，构建会跳过 `.icon` 并给出提示，应用仍使用 PNG 生成的 `.icns`。`mygo dev` 显示 `.icns`。
 
 `macos.icon` 也可以指定自备的 `.icns`，替代从 PNG 生成的图标。适合为不同尺寸单独绘制图标的情况，例如在 16 点和 32 点尺寸下采用更紧凑的裁剪，再用 `iconutil` 从 `.iconset` 生成图标文件。`mygo dev` 仍使用 PNG 生成的图标。
@@ -450,6 +452,8 @@ export default defineConfig({
 });
 ```
 
+签名通常也会缩短首次启动的时间。对没见过的可执行文件，Windows 会在应用的任何代码运行之前先检查它，因此安装或更新后的第一次启动可能需要一秒或更久，之后的启动则很快。检查针对每个新文件，与它由什么构建无关：一个很小的未签名程序也要等差不多久。在一台 Windows 11 虚拟机上，智能应用控制处于评估模式（新安装的系统最初就是如此），未签名的 MyGo 应用首次启动约 1.6 秒后才显示第一个窗口，之后的启动不到 0.1 秒。至于这台机器从未运行过的其他程序，已签名的启动需要 0.2 到 0.3 秒，未签名的需要 0.3 到 2 秒。
+
 ## Linux
 
 `mygo build` 生成可执行文件（以应用的 [`slug`](configuration.md#应用) 命名，默认为应用名的小写形式）、桌面条目和图标，以及 Debian 和 RPM 包。这些包将应用安装到 `/opt/my-app`，并安装桌面条目、图标，注册 URL 协议和文件类型：
@@ -557,6 +561,7 @@ sh install.sh --uninstall   # keeps the settings and data of the app
 再次运行会在已安装版本之上安装它找到的版本；指向应用已不再使用的名称的链接（slug 除外）会保留，就像用户自己创建的链接一样，直到 `--uninstall` 移除 `~/.local/bin` 中所有指向应用的链接。
 应用需要 GTK 4.14 或更高版本：系统的库缓存中的 GTK 4 比它旧，或只有 GTK 3 而没有 GTK 4 时，`install.sh` 不安装任何东西，并说明系统中是哪个 GTK 以及该怎么做。无法判断，或完全没有 GTK（如服务器）时，照常安装。
 应用需要 WebKitGTK，而 `install.sh` 不安装它：系统的库缓存中没有它时，脚本会在安装后说明这一点，并给出在 Debian、Ubuntu、Fedora、Arch 和 openSUSE 上安装它的命令，除非 `linux.webview` 为 `false`。
+脚本也会检查 `linux.depends` 及应用导入包的 `mygo-plugin.json` 中声明的额外依赖包，并在安装后给出 Debian、Ubuntu、Fedora、Arch 和 openSUSE 上缺失包的安装命令。
 应用自我更新时，会重新注册新版本的桌面条目和文件类型，因此新添加的 URL 协议或文件类型也会生效。希望通过系统包管理器更新应用时，可使用 Debian 或 RPM 包；其他情况可使用 `install.sh`，以便应用在 Linux 上自我更新。
 
 ### macOS 与 Windows 的安装脚本
@@ -604,7 +609,7 @@ resources/darwin/
 
 ## URL 协议与文件类型
 
-配置中的 `urlSchemes` 和 `fileAssociations`（见[深度链接](app.md#深度链接)和[文件关联](app.md#文件关联)）由每个包注册：macOS 应用的 `Info.plist`、Windows 安装程序，以及 Linux 桌面条目、安装脚本、Debian 和 RPM 包和 PKGBUILD。
+配置中的 `urlSchemes` 和 `fileAssociations`（见[深度链接](app.md#深度链接)和[文件关联](app.md#文件关联)）由每个包按关联的可选 `platforms` 筛选后注册：macOS 应用的 `Info.plist`、Windows 安装程序，以及 Linux 桌面条目、安装脚本、Debian 和 RPM 包和 PKGBUILD。
 
 ## 发布
 

@@ -23,14 +23,14 @@ func TestCollapsible(t *testing.T) {
 	if tt.HasText("Inside") {
 		t.Fatal("closed, it shows its content")
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleDisclosure, "Advanced"); n.States&platform.AccessExpanded != 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleDisclosure, "Advanced"); n.States&platform.AccessExpanded != 0 {
 		t.Errorf("closed, the disclosure: %+v", n)
 	}
 	tt.Click("Advanced")
 	if !open.Peek() || !tt.HasText("Inside") {
 		t.Fatalf("a click: open %v, shows %q", open.Peek(), tt.Texts())
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleDisclosure, "Advanced"); n.States&platform.AccessExpanded == 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleDisclosure, "Advanced"); n.States&platform.AccessExpanded == 0 {
 		t.Errorf("open, the disclosure: %+v", n)
 	}
 	// Tab goes into the content; Space and Enter close and open.
@@ -278,7 +278,7 @@ func TestAccordion(t *testing.T) {
 		name string
 		open bool
 	}{{"General", true}, {"Privacy", true}, {"Advanced", false}} {
-		if n := accessNode(t, tt.Access(), platform.RoleDisclosure, s.name); (n.States&platform.AccessExpanded != 0) != s.open {
+		if n := accessNode(t, tt.accessTree(), platform.RoleDisclosure, s.name); (n.States&platform.AccessExpanded != 0) != s.open {
 			t.Errorf("%s: %+v", s.name, n)
 		}
 	}
@@ -318,12 +318,12 @@ func TestAccordionDisabledAndScroll(t *testing.T) {
 	}, 200, 200)
 	tt.Click("Section A")
 	tt.Key(0, KeyEnd)
-	if !focused(tt, "Section T") || tt.e.x(sc.id).scrollY == 0 {
-		t.Errorf("End: scrolled to %v", tt.e.x(sc.id).scrollY)
+	if !focused(tt, "Section T") || tt.e.x(sc.id).scroll.scrollY == 0 {
+		t.Errorf("End: scrolled to %v", tt.e.x(sc.id).scroll.scrollY)
 	}
 	tt.Key(0, KeyHome)
-	if !focused(tt, "Section A") || tt.e.x(sc.id).scrollY > 1 {
-		t.Errorf("Home: scrolled to %v", tt.e.x(sc.id).scrollY)
+	if !focused(tt, "Section A") || tt.e.x(sc.id).scroll.scrollY > 1 {
+		t.Errorf("Home: scrolled to %v", tt.e.x(sc.id).scroll.scrollY)
 	}
 }
 
@@ -367,7 +367,7 @@ func TestToolbar(t *testing.T) {
 	if tt.e.style(tt.find("Share")).Background != style.Palette.Accent {
 		t.Error("the app's style of a button was lost")
 	}
-	accessNode(t, tt.Access(), platform.RoleToolbar, "Format")
+	accessNode(t, tt.accessTree(), platform.RoleToolbar, "Format")
 }
 
 // TestCollapsibleMoves opens and closes the panel over 200 ms, what is

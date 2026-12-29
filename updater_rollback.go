@@ -4,6 +4,7 @@ package mygo
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -39,16 +40,74 @@ import (
 //
 // The judging is reached through updatedStart, which updater_start.go sets
 // in the builds of apps with updates alone (the build tag mygo_updates of
-// `mygo build`), so that the start of other apps does not carry it.
+// `mygo build`), so that the start of other apps does not carry it. App.Run
+// runs it once through runUpdatedStart, unless the app called
+// Updater.JudgeStart first.
+
+// previousBeside reports whether the previous version of target is kept
+// beside target rather than inside it: macOS app bundles and Linux
+// AppImages, which are replaced as one entry.
+func previousBeside(target string) bool {
+	if runtime.GOOS == "darwin" || appImage() != "" {
+		return true
+	}
+	info, err := os.Stat(target)
+	return err == nil && !info.IsDir()
+}
 
 // previousDir is where an update keeps the version of the app at target it
 // replaced: a hidden directory in the app's on Linux and Windows, which no
-// list of the app's files names, and beside the bundle on macOS.
+// list of the app's files names, and beside the bundle on macOS or the
+// AppImage on Linux.
 func previousDir(target string) string {
-	if runtime.GOOS == "darwin" {
+	if previousBeside(target) {
 		return filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".previous")
 	}
 	return filepath.Join(target, ".mygo-previous")
+}
+
+// keepPreviousAppImage saves the AppImage at target into prev before an
+// update replaces it: by hard link when the file system allows it, else by
+// copying it. It reports whether the previous version was saved.
+func keepPreviousAppImage(prev, target string) bool {
+	if err := os.Mkdir(prev, 0o755); err != nil {
+		log.Printf("mygo: not keeping the previous version: %v", err)
+		return false
+	}
+	dst := filepath.Join(prev, filepath.Base(target))
+	if os.Link(target, dst) == nil {
+		return true
+	}
+	if err := copyAppImageFile(target, dst); err != nil {
+		log.Printf("mygo: not keeping the previous version: %v", err)
+		_ = os.RemoveAll(prev)
+		return false
+	}
+	return true
+}
+
+func copyAppImageFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	mode := fs.FileMode(0o755)
+	if info, err := in.Stat(); err == nil {
+		mode = info.Mode().Perm() | 0o111
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Chmod(dst, mode)
 }
 
 // markPrevious marks the version kept in prev, from, as the one that
@@ -95,6 +154,28 @@ func readPreviousMark(prev string) (version, from string, started bool, err erro
 		}
 	}
 	return f[0], from, started, nil
+}
+
+// keepsVersion reports whether prev holds version already: that of the app
+// that runs, when an update it installed waits for its restart and another
+// follows. It is the one to go back to, not the one between, and on Windows
+// it cannot be deleted, as the app runs from it.
+func keepsVersion(prev, version string) bool {
+	_, from, _, err := readPreviousMark(prev)
+	if err != nil || from == "" || from != version {
+		return false
+	}
+	// A rollback took the version out of prev, and may have failed to
+	// delete the mark.
+	entries, _ := keptEntries(prev)
+	return len(entries) > 0
+}
+
+// keptEntries returns the entries of the version kept in prev, without the
+// mark and the lock of its first start.
+func keptEntries(prev string) ([]fs.DirEntry, error) {
+	entries, err := os.ReadDir(prev)
+	return slices.DeleteFunc(entries, func(e fs.DirEntry) bool { return e.Name() == "update" || e.Name() == "started.lock" }), err
 }
 
 // checkUpdatedStart judges the start of the app of version at target after
@@ -159,6 +240,7 @@ var firstStart struct {
 	sync.Mutex
 	lock            *os.File
 	target, version string
+	off             func()
 }
 
 // proveStart confirms the first start of an update, when this start is
@@ -180,8 +262,8 @@ func proveStart() {
 // (removeConfirmedLeftovers).
 func confirmUpdate(target, version string) {
 	prev := previousDir(target)
+	var off func()
 	firstStart.Lock()
-	defer firstStart.Unlock()
 	if v, _, _, err := readPreviousMark(prev); err == nil && v == version {
 		if firstStart.lock != nil {
 			// Windows deletes no file that is open.
@@ -199,6 +281,11 @@ func confirmUpdate(target, version string) {
 	}
 	if firstStart.target == target {
 		firstStart.target, firstStart.version = "", ""
+		off, firstStart.off = firstStart.off, nil
+	}
+	firstStart.Unlock()
+	if off != nil {
+		off()
 	}
 }
 
@@ -210,9 +297,13 @@ var deletingPrevious sync.WaitGroup
 // target that confirmUpdate moved aside and an app that quit did not finish
 // deleting.
 func removeConfirmedLeftovers(target string) {
-	olds, _ := filepath.Glob(previousDir(target) + ".old-*")
-	for _, p := range olds {
-		_ = os.RemoveAll(p)
+	prev := previousDir(target)
+	dir, prefix := filepath.Dir(prev), filepath.Base(prev)+".old-"
+	entries, _ := readDirBounded(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), prefix) {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
 	}
 }
 
@@ -299,11 +390,17 @@ func restorePrevious(prev, target string) error {
 		_ = os.RemoveAll(failed)
 		return nil
 	}
-	entries, err := os.ReadDir(prev)
+	if previousBeside(target) {
+		if err := os.Rename(filepath.Join(prev, filepath.Base(target)), target); err != nil {
+			return err
+		}
+		_ = os.RemoveAll(prev)
+		return nil
+	}
+	entries, err := keptEntries(prev)
 	if err != nil {
 		return err
 	}
-	entries = slices.DeleteFunc(entries, func(e fs.DirEntry) bool { return e.Name() == "update" || e.Name() == "started.lock" })
 	suffix := ".old-" + strconv.Itoa(os.Getpid())
 	var aside, back [][2]string
 	undo := func() {
@@ -359,7 +456,11 @@ var startRestored = func(target string) bool {
 	if runtime.GOOS == "darwin" {
 		cmd = exec.Command("/usr/bin/open", append([]string{"-n"}, openArgs(target, args)...)...)
 	} else {
-		cmd = exec.Command(startExe, args...)
+		exe := startExe
+		if p := appImage(); p != "" {
+			exe = p
+		}
+		cmd = exec.Command(exe, args...)
 		cmd.Dir = startDir
 	}
 	if err := cmd.Start(); err != nil {
@@ -369,6 +470,10 @@ var startRestored = func(target string) bool {
 	_ = cmd.Process.Release()
 	return true
 }
+
+// exitAfterRollback ends the process once startRestored has started the
+// previous version (overridden in tests).
+var exitAfterRollback = os.Exit
 
 // judgeUpdatedStart runs checkUpdatedStart for an app that updates itself,
 // as early in its start as it can, exiting when it started the previous
@@ -383,13 +488,22 @@ func judgeUpdatedStart() {
 		return
 	}
 	if checkUpdatedStart(target, App.Version()) {
-		os.Exit(0)
+		exitAfterRollback(0)
+		return
 	}
 	firstStart.Lock()
 	first := firstStart.target != ""
 	firstStart.Unlock()
 	if first {
-		watchFirstStart()
+		off := watchFirstStart()
+		firstStart.Lock()
+		if firstStart.target != "" {
+			firstStart.off = off
+			firstStart.Unlock()
+		} else {
+			firstStart.Unlock()
+			off()
+		}
 	} else {
 		go removeConfirmedLeftovers(target)
 	}

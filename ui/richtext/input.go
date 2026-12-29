@@ -1,6 +1,7 @@
 package richtext
 
 import (
+	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/rope"
 	"github.com/egoist/mygo/internal/text"
@@ -210,8 +211,8 @@ func (ed *editor) linkAt(p ui.Point, i int) string {
 }
 
 // PointerCursor returns the pointer's shape at (x, y) in the editor: a
-// hand over a link, an arrow over a task's box, the editor's I-beam
-// elsewhere.
+// hand over a link, an arrow over a task's box, and elsewhere the editor's
+// I-beam, or an arrow where the text is only read.
 func (ed *editor) PointerCursor(x, y float32) style.CursorShape {
 	// (x, y) is in the box the layout gave the editor (the pointer is
 	// unposed before it arrives), not where a parent's pose shows it.
@@ -223,6 +224,9 @@ func (ed *editor) PointerCursor(x, y float32) style.CursorShape {
 	if ed.linkAt(p, 0) != "" {
 		return style.CursorPointer
 	}
+	if ed.opts.ReadOnly {
+		return style.CursorDefault
+	}
 	return 0
 }
 
@@ -232,8 +236,12 @@ func (ed *editor) taskBox(p ui.Point) (int, bool) {
 	if !ok || pv.block || pv.key.style.List != Tasks {
 		return 0, false
 	}
-	x := p.X - b.X
-	if x < pv.left-ed.look.indent || x >= pv.left-2 {
+	x, lo, hi := p.X-b.X, pv.left-ed.look.indent, pv.left-2
+	if in := ed.look.taskInset(); in > 0 {
+		// The box's 1em at the start of the task's own room.
+		lo, hi = pv.left-in, pv.left-in+ed.look.size
+	}
+	if x < lo || x >= hi {
 		return 0, false
 	}
 	_, ly, lh := pv.t.caretAt(text.CaretPosition{})
@@ -874,9 +882,9 @@ func shortcut(key ui.Key, mods ui.Modifiers) (string, bool) {
 func (ed *editor) menu(m *ui.Menu) {
 	a, z := ed.selection()
 	ro := ed.opts.ReadOnly
-	m.Item("Cut").Shortcut(ui.Cmd, ui.KeyX).Disabled(ro || a == z).OnClick(func() { ed.editCommand("cut") })
-	m.Item("Copy").Shortcut(ui.Cmd, ui.KeyC).Disabled(a == z).OnClick(func() { ed.editCommand("copy") })
-	m.Item("Paste").Shortcut(ui.Cmd, ui.KeyV).Disabled(ro).OnClick(func() { ed.editCommand("paste") })
+	m.Item(l10n.Cut()).Shortcut(ui.Cmd, ui.KeyX).Disabled(ro || a == z).OnClick(func() { ed.editCommand("cut") })
+	m.Item(l10n.Copy()).Shortcut(ui.Cmd, ui.KeyC).Disabled(a == z).OnClick(func() { ed.editCommand("copy") })
+	m.Item(l10n.Paste()).Shortcut(ui.Cmd, ui.KeyV).Disabled(ro).OnClick(func() { ed.editCommand("paste") })
 	m.Separator()
-	m.Item("Select All").Shortcut(ui.Cmd, ui.KeyA).OnClick(func() { ed.editCommand("selectAll") })
+	m.Item(l10n.SelectAll()).Shortcut(ui.Cmd, ui.KeyA).OnClick(func() { ed.editCommand("selectAll") })
 }

@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -30,6 +30,10 @@ func TestProgramName() string {
 	}
 	return goStr(prgname())
 }
+
+// TestDesktopEntryID returns the file name of the desktop entry the desktop
+// knows the app by.
+func TestDesktopEntryID() string { return desktopEntryID() }
 
 // TestSetProgramName names the program (g_set_prgname) before Run, as an
 // app does that gives its windows the ID of its desktop entry. It loads
@@ -679,13 +683,17 @@ func descendants(widget ptr, f func(ptr)) {
 	}
 }
 
+var gtkButtonGetType func() uintptr
+
 // buttonsOf returns the title buttons under widget, GtkWindowControls'
 // buttons, in order, with their names: "minimize", "maximize" or "close".
 func buttonsOf(widget ptr) (names []string, buttons []ptr) {
-	var buttonType func() uintptr
-	mustBind(libGTK, &buttonType, "gtk_button_get_type")
+	if gtkButtonGetType == nil {
+		mustBind(libGTK, &gtkButtonGetType, "gtk_button_get_type")
+	}
+	buttonType := gtkButtonGetType()
 	descendants(widget, func(c ptr) {
-		if !gtkWidgetGetVisible(c) || !gTypeCheckInstanceIsA(c, buttonType()) {
+		if !gtkWidgetGetVisible(c) || !gTypeCheckInstanceIsA(c, buttonType) {
 			return
 		}
 		for _, name := range []string{"minimize", "maximize", "close"} {
@@ -1149,11 +1157,42 @@ func TestBackgroundThrottlingOff(handle uintptr, webView bool) (off bool, featur
 	}
 	settings := webkitWebViewGetSettings(web)
 	off = true
-	eachBackgroundFeature(func(f ptr) {
+	eachWebKitFeature(backgroundFeatures[:], func(f ptr) {
 		features++
 		off = off && !enabled(settings, f)
 	})
 	return off, features
+}
+
+// TestHighRefreshRate reports whether the page of a window, or of its web
+// view at index webView (or the window's own page when webView < 0), has
+// WebKitGTK's PreferPageRenderingUpdatesNear60FPS feature turned off, and
+// whether WebKitGTK exposes that feature.
+func TestHighRefreshRate(handle uintptr, webView int) (enabled, supported bool) {
+	w := windowByHandle(handle)
+	if w == nil {
+		return false, false
+	}
+	web := w.web
+	if webView >= 0 {
+		if webView >= len(w.webViews) {
+			return false, false
+		}
+		web = w.webViews[webView].web
+	}
+	if web == 0 {
+		return false, false
+	}
+	var isEnabled func(settings, f ptr) bool
+	if !bind(libWebKit, &isEnabled, "webkit_settings_get_feature_enabled") {
+		return false, false
+	}
+	settings := webkitWebViewGetSettings(web)
+	eachWebKitFeature([]string{highRefreshRateFeature}, func(f ptr) {
+		supported = true
+		enabled = !isEnabled(settings, f)
+	})
+	return enabled, supported
 }
 
 // TestMockCaptureDevices turns on a window's MediaStream and WebKit's
@@ -1342,6 +1381,8 @@ type X11Hints struct {
 	OK bool
 	// States are the atoms of _NET_WM_STATE.
 	States []string
+	// Protocols are the atoms of WM_PROTOCOLS.
+	Protocols []string
 	// Desktop is _NET_WM_DESKTOP, -1 without it.
 	Desktop int64
 	// Input is the input hint of WM_HINTS, and HasInput whether it has one.
@@ -1352,6 +1393,10 @@ type X11Hints struct {
 	// zero without one; Aspect its minimum and maximum aspect ratios.
 	MaxSize [2]int
 	Aspect  [4]int
+	// MotifFunctions is the functions word of _MOTIF_WM_HINTS, and
+	// HasMotifFunctions whether MWM_HINTS_FUNCTIONS is set.
+	MotifFunctions    uint64
+	HasMotifFunctions bool
 	// Scale is xScale, the screen's pixels in one of GDK's.
 	Scale int
 }
@@ -1374,6 +1419,12 @@ func TestX11Hints(handle uintptr) X11Hints {
 	for _, a := range xCardinals(id, "_NET_WM_STATE") {
 		if p := atomName(xlib.dpy, a); p != 0 {
 			h.States = append(h.States, goStr(p))
+			xlib.free(p)
+		}
+	}
+	for _, a := range xCardinals(id, "WM_PROTOCOLS") {
+		if p := atomName(xlib.dpy, a); p != 0 {
+			h.Protocols = append(h.Protocols, goStr(p))
 			xlib.free(p)
 		}
 	}
@@ -1407,7 +1458,99 @@ func TestX11Hints(handle uintptr) X11Hints {
 			h.Aspect = [4]int{int(size.minAspectX), int(size.minAspectY), int(size.maxAspectX), int(size.maxAspectY)}
 		}
 	}
+	if m := xCardinals(id, "_MOTIF_WM_HINTS"); len(m) >= 2 && m[0]&(1<<0) != 0 {
+		h.HasMotifFunctions, h.MotifFunctions = true, m[1]
+	}
 	return h
+}
+
+// TestX11WindowID returns the X window ID of handle, or 0 off X11.
+func TestX11WindowID(handle uintptr) uint64 {
+	w := windowByHandle(handle)
+	if w == nil || !xlib.ok {
+		return 0
+	}
+	return w.xid()
+}
+
+// TestX11InputFocus returns the X window that currently holds the X11
+// keyboard input focus (XGetInputFocus), or 0 off X11.
+func TestX11InputFocus() uint64 {
+	if !xlib.ok {
+		return 0
+	}
+	var getFocus func(dpy ptr, focus *uint64, revertTo *int32) int32
+	if !bind(xlib.lib, &getFocus, "XGetInputFocus") {
+		return 0
+	}
+	var focus uint64
+	var revertTo int32
+	getFocus(xlib.dpy, &focus, &revertTo)
+	return focus
+}
+
+// TestX11SetInputFocus gives the X11 keyboard input focus to handle's X
+// window, for tests running on a bare X server without a window manager.
+func TestX11SetInputFocus(handle uintptr) {
+	w := windowByHandle(handle)
+	if w == nil || !xlib.ok {
+		return
+	}
+	id := w.xid()
+	if id == 0 {
+		return
+	}
+	var setFocus func(dpy ptr, focus uint64, revertTo int32, time uint64) int32
+	if !bind(xlib.lib, &setFocus, "XSetInputFocus") {
+		return
+	}
+	const revertToParent = 2
+	xlib.errorTrapPush(xlib.display)
+	setFocus(xlib.dpy, id, revertToParent, 0)
+	xlib.flush(xlib.dpy)
+	xlib.errorTrapPop(xlib.display)
+}
+
+// TestX11SendTakeFocus sends a WM_PROTOCOLS/WM_TAKE_FOCUS ClientMessage
+// directly to handle's X window, as ICCCM window managers (such as Openbox)
+// send when a Globally Active window is clicked.
+func TestX11SendTakeFocus(handle uintptr) {
+	w := windowByHandle(handle)
+	if w == nil || !xlib.ok {
+		return
+	}
+	id := w.xid()
+	s := w.gdkSurface()
+	if id == 0 || s == 0 {
+		return
+	}
+	var ev [24]uint64
+	b := unsafe.Pointer(&ev[0])
+	*(*int32)(b) = xClientMessageEvent
+	*(*int32)(unsafe.Add(b, xeSendEvent)) = 1
+	*(*ptr)(unsafe.Add(b, 24)) = xlib.dpy
+	*(*uint64)(unsafe.Add(b, xeWindow)) = id
+	*(*uint64)(unsafe.Add(b, 40)) = xatom("WM_PROTOCOLS")
+	*(*int32)(unsafe.Add(b, 48)) = 32
+	*(*uint64)(unsafe.Add(b, 56)) = xatom("WM_TAKE_FOCUS")
+	*(*uint64)(unsafe.Add(b, 64)) = uint64(xlib.serverTime(s))
+	xlib.errorTrapPush(xlib.display)
+	xlib.sendEvent(xlib.dpy, id, false, 0, b)
+	xlib.flush(xlib.dpy)
+	xlib.errorTrapPop(xlib.display)
+}
+
+// TestX11AddProtocol appends protocol to handle's WM_PROTOCOLS property,
+// simulating GDK rewriting WM_PROTOCOLS anew.
+func TestX11AddProtocol(handle uintptr, protocol string) {
+	w := windowByHandle(handle)
+	if w == nil || !xlib.ok {
+		return
+	}
+	if id := w.xid(); id != 0 {
+		xAppendAtoms(id, "WM_PROTOCOLS", "ATOM", xatom(protocol))
+		xlib.flush(xlib.dpy)
+	}
 }
 
 var gtkCriticals struct {
@@ -1614,4 +1757,36 @@ func TestHoveredTitleButtonColor(handle uintptr, name string) ([4]uint8, bool) {
 		return rgba, true
 	}
 	return [4]uint8{}, false
+}
+
+// TitleBarCompositor is what a hidden title bar's buttons depend on under
+// a Wayland compositor (titlebar.go).
+type TitleBarCompositor struct {
+	// PrefersServer reports a compositor besides KWin that prefers
+	// server-side decorations, and Tiles that it has shown no window of
+	// the app a window menu or minimizing, so that hidden title bars have
+	// no buttons.
+	PrefersServer, Tiles bool
+	// Capabilities are the window's GdkToplevelCapabilities, and Known
+	// reports that GTK has them (GTK 4.20) and the window is mapped.
+	Capabilities uint32
+	Known        bool
+	// Start and End are the window buttons of the desktop's layout.
+	Start, End string
+}
+
+// TestTitleBarCompositor tells what the window's compositor decides of its
+// hidden title bar's buttons.
+func TestTitleBarCompositor(handle uintptr) TitleBarCompositor {
+	w := windowByHandle(handle)
+	b := w.b
+	c := TitleBarCompositor{PrefersServer: b.prefersServerDecorations(), Tiles: b.compositorTiles()}
+	c.Start, c.End = buttonLayout()
+	if gdkToplevelGetCapabilities == nil {
+		bind(libGDK, &gdkToplevelGetCapabilities, "gdk_toplevel_get_capabilities")
+	}
+	if s := w.gdkSurface(); s != 0 && gdkToplevelGetCapabilities != nil && gtkWidgetGetMapped(w.win) {
+		c.Capabilities, c.Known = gdkToplevelGetCapabilities(s), true
+	}
+	return c
 }

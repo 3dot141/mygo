@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -72,7 +72,6 @@ var (
 	gtkAccessibleTextBound    func(self ptr)
 	gtkAccessibleTextContents func(self ptr, change int32, start, end uint32)
 	gObjectRunDispose         func(obj ptr)
-	gListAppend               func(list, data ptr) ptr
 	gStrdup                   func(s *byte) ptr
 	gMalloc0                  func(n uintptr) ptr
 	gObjectGetType            func() ptr
@@ -727,7 +726,6 @@ func loadAccess() {
 		{t, &gtkAccessibleTextBound, "gtk_accessible_text_update_selection_bound"},
 		{t, &gtkAccessibleTextContents, "gtk_accessible_text_update_contents"},
 		{o, &gObjectRunDispose, "g_object_run_dispose"},
-		{g, &gListAppend, "g_list_append"},
 		{g, &gStrdup, "g_strdup"},
 		{g, &gMalloc0, "g_malloc0"},
 		{o, &gObjectGetType, "g_object_get_type"},
@@ -963,10 +961,10 @@ func (t *accessTree) update(tree *platform.AccessTree) {
 	}
 	// Announcements are read after what is read; alerts interrupt it.
 	for _, text := range tree.Announcements {
-		gtkAccessibleAnnounce(t.s.area, cs(text), announceMedium)
+		gtkAccessibleAnnounce(t.s.area, textCS(text), announceMedium)
 	}
 	for _, text := range tree.Alerts {
-		gtkAccessibleAnnounce(t.s.area, cs(text), announceHigh)
+		gtkAccessibleAnnounce(t.s.area, textCS(text), announceHigh)
 	}
 }
 
@@ -996,7 +994,7 @@ func (an *accessNode) send(set []accessAttr, reset []uint16) {
 			case gTypeDouble:
 				v.data[0] = math.Float64bits(a.v.f)
 			case gTypeString:
-				str := gStrdup(cs(a.v.s))
+				str := gStrdup(textCS(a.v.s))
 				strs = append(strs, str)
 				v.data[0] = uint64(str)
 			case gTypePointer:

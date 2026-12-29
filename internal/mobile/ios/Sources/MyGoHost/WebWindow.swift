@@ -18,6 +18,7 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
     init(id: Int, _ c: CreateWindowCall) {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
+        config.websiteDataStore = DataStores.store(c.store) ?? .default() // Host.createWindow checked it
         if c.autoplay { config.mediaTypesRequiringUserActionForPlayback = [] }
         if !c.userAgentSuffix.isEmpty { config.applicationNameForUserAgent = c.userAgentSuffix }
         for s in Set(c.schemes) where !WKWebView.handlesURLScheme(s) {
@@ -154,7 +155,10 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
     private func failed(_ error: Error) {
         let e = error as NSError
         if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
-        let url = (e.userInfo[NSURLErrorFailingURLStringErrorKey] as? String) ?? webView.url?.absoluteString ?? ""
+        // The URL that failed, as a string or a URL, whichever WebKit gives:
+        // the web view's own is the page still shown.
+        let url = (e.userInfo[NSURLErrorFailingURLStringErrorKey] as? String)
+            ?? (e.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.absoluteString ?? webView.url?.absoluteString ?? ""
         Go.send(Event.loadFailed(id: id, url: url, code: e.code, description: e.localizedDescription))
     }
 
