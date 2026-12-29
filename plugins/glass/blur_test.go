@@ -284,3 +284,68 @@ func BenchmarkBlur(b *testing.B) {
 		})
 	}
 }
+
+func TestDynamicBlurProgressiveSweep(t *testing.T) {
+	var prog *ui.Animated
+	view := func() {
+		if prog == nil {
+			prog = ui.NewAnimated(0, ui.Animation{Spring: ui.SpringOptions{Duration: 200_000_000}})
+		}
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			stripes(8)
+			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0)).
+				Material(DynamicBlur{
+					Progress: prog,
+					Params: func(p float32) (radius, angle, start, end float32, uniform bool) {
+						if p <= 0.002 {
+							return 0, 90, 0, 0, false
+						}
+						if p >= 0.995 {
+							return 8, 90, 0, 1, true
+						}
+						const w = float32(0.42)
+						s0 := max(0, min(1, p*(1+w)-w))
+						e0 := max(0, min(1, p*(1+w)))
+						return 8, 90, s0, e0, false
+					},
+				})
+		})
+	}
+	tt := ui.NewTester(view, 200, 60)
+	defer tt.Close()
+
+	// p = 0: zero blur, sharp stripes everywhere.
+	img0 := tt.Image()
+	if c := contrast(img0, 30, 10, 190); c != 255 {
+		t.Fatalf("at p=0 expected full contrast 255, got %d", c)
+	}
+
+	// p = 0.5: directional wave blurs left side while right side stays sharp.
+	prog.Jump(0.5)
+	tt.Frame()
+	imgMid := tt.Image()
+	leftC := contrast(imgMid, 30, 8, 56)
+	rightC := contrast(imgMid, 30, 150, 192)
+	if leftC > 30 {
+		t.Fatalf("at p=0.5 expected blurred left band (contrast <= 30), got %d", leftC)
+	}
+	if rightC < 200 {
+		t.Fatalf("at p=0.5 expected sharp right side (contrast >= 200), got %d", rightC)
+	}
+
+	// p = 1.0: uniform fast path blurs across the entire width.
+	prog.Jump(1.0)
+	tt.Frame()
+	imgFull := tt.Image()
+	if fullC := contrast(imgFull, 30, 24, 176); fullC > 40 {
+		t.Fatalf("at p=1.0 expected uniform blur across interior (contrast <= 40), got %d", fullC)
+	}
+
+	// Reverse back to p = 0: refocuses cleanly to sharp stripes.
+	prog.Jump(0)
+	tt.Frame()
+	imgBack := tt.Image()
+	if backC := contrast(imgBack, 30, 24, 176); backC != 255 {
+		t.Fatalf("at reverse p=0 expected refocused full contrast 255, got %d", backC)
+	}
+}

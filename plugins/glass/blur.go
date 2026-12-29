@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -40,6 +41,63 @@ func (b Blur) String() string {
 		s += fmt.Sprintf(" mask(%g%%→%g%% %g°)", math.Round(float64(m.From.A)/2.55), math.Round(float64(m.To.A)/2.55), m.Angle)
 	}
 	return s
+}
+
+// DynamicBlur is a progressive backdrop blur driven by an Animated value at
+// paint time without rebuilding styles or allocating masks per frame.
+//
+// When Params returns radius <= 0, no blur op is emitted; when uniform is true,
+// a single-pass uniform blur is painted across the element.
+type DynamicBlur struct {
+	Progress *ui.Animated
+	Params   func(progress float32) (radius, angle, start, end float32, uniform bool)
+}
+
+type dynamicBlurState struct {
+	cfg DynamicBlur
+}
+
+// AttachMaterial binds a lightweight paint-only watch on Progress so ticks
+// invalidate painting on el without relayout or style allocation.
+func (d DynamicBlur) AttachMaterial(el ui.Element) ui.Material {
+	st := &dynamicBlurState{cfg: d}
+	if d.Progress != nil {
+		ui.Watch(d.Progress.Get, func(_, _ float32) {
+			el.Material(st)
+		})
+	}
+	return st
+}
+
+// PaintMaterial paints the blur for the current Progress value.
+func (d DynamicBlur) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
+	(&dynamicBlurState{cfg: d}).PaintMaterial(p, box, radii)
+}
+
+func (st *dynamicBlurState) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
+	if st.cfg.Params == nil {
+		return
+	}
+	var prog float32
+	if st.cfg.Progress != nil {
+		prog = st.cfg.Progress.Peek()
+	}
+	radius, angle, start, end, uniform := st.cfg.Params(prog)
+	if radius <= 0 {
+		return
+	}
+	if uniform {
+		paintBlur(p, box, radii, Blur{Radius: radius})
+		return
+	}
+	mask := ui.LinearGradient{
+		From:  style.RGB(0, 0, 0),
+		To:    style.Transparent,
+		Angle: angle,
+		Start: start,
+		End:   end,
+	}
+	paintBlur(p, box, radii, Blur{Radius: radius, Mask: &mask})
 }
 
 // blurLevel is a step of a blur that varies across its element: what was

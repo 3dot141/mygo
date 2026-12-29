@@ -23,6 +23,12 @@ type SheetOptions struct {
 	NoDismiss bool
 	// Background is its color, the theme's Background when not set.
 	Background style.Color
+	// Material paints a backdrop material (such as glass.Glass) over the sheet
+	// panel in place of Background.
+	Material ui.Material
+	// KeyboardAvoid lifts compact/medium detents upward while the soft keyboard
+	// inflates SafeArea.Bottom so inputs and sticky footers stay visible.
+	KeyboardAvoid bool
 	// Label names it for assistive technology.
 	Label string
 }
@@ -42,6 +48,8 @@ const closing = 400 * time.Millisecond
 //	})
 func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 	c := ui.Current()
+	safe := c.SafeArea()
+	winSize := c.Size()
 	// detents are the heights it rests at now, and tall the tallest.
 	detents := func() []float32 {
 		ds := o.Detents
@@ -50,6 +58,29 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 		}
 		if len(ds) == 0 {
 			ds = []float32{0.5}
+		}
+		if o.KeyboardAvoid {
+			if kb := safe.Get().Bottom; kb > 120 {
+				winH := winSize.Get().Height
+				if winH <= 0 {
+					winH = 844
+				}
+				kbFrac := kb / winH
+				lifted := make([]float32, len(ds))
+				for i, d := range ds {
+					if d < 0.92 {
+						nd := d + kbFrac*0.72
+						if nd > 0.92 {
+							nd = 0.92
+						}
+						if nd > d {
+							d = nd
+						}
+					}
+					lifted[i] = d
+				}
+				ds = lifted
+			}
 		}
 		return ds
 	}
@@ -106,7 +137,6 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 		}
 	}
 	d := newDrag(c, style.Vertical)
-	safe := c.SafeArea()
 	ui.Show(shown, func() {
 		ui.Overlay(func() {
 			var panel ui.Element
@@ -120,10 +150,17 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 			})).Modal().OverlayShortcut(0, ui.KeyEscape, dismiss).OnClick(dismiss)
 			back.Children(func() {
 				panel = ui.Column().Style(style.Dynamic(func() style.Attr {
+					bgAttr := style.Background(bg)
+					if o.Material != nil {
+						bgAttr = style.Background(style.Transparent)
+					}
 					return style.Of(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(style.Percent(tall()*100)),
-						style.Background(bg), style.Radius(overlayRadius()), style.Shadow(style.BoxShadow{Y: -2, Blur: 16, Color: style.RGBA(0, 0, 0, 0.18)}),
+						bgAttr, style.Radius(overlayRadius()), style.Shadow(style.BoxShadow{Y: -2, Blur: 16, Color: style.RGBA(0, 0, 0, 0.18)}),
 						style.Y(d.at.Get()), style.TranslatePercent(0, rest(detent.Get())), style.Scale(1), ui.Animate(d.transition()))
 				})).Role(ui.RoleDialog).Label(o.Label).OnClick(func() {}) // clicks in it stay in it
+				if o.Material != nil {
+					panel.Material(o.Material)
+				}
 				d.on(panel)
 				d.bounds = func() (float32, float32) {
 					h := panel.Bounds().H
@@ -163,9 +200,11 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 					// Its color goes on a window down from its middle, past
 					// its round corners: pulled up past its last detent,
 					// as far as band lets it, it leaves no gap at the
-					// window's bottom.
-					ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(style.Percent(50)),
-						style.Background(bg), style.Dynamic(func() style.Attr { return style.Height(style.Percent(50 + 100/tall())) }))
+					// window's bottom. Skip solid fill when a backdrop Material owns the panel.
+					if o.Material == nil {
+						ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(style.Percent(50)),
+							style.Background(bg), style.Dynamic(func() style.Attr { return style.Height(style.Percent(50 + 100/tall())) }))
+					}
 					if !o.NoGrabber {
 						ui.Box().Style(style.Width(36), style.Height(5), style.Radius(2.5), style.Background(style.Palette.TextMuted.Alpha(0.35)),
 							style.AlignSelf(style.Center), style.NoShrink(true), style.Top(8))
