@@ -70,111 +70,119 @@ const (
 	CallClipboardImage           = 64
 	CallSetClipboardImage        = 65
 	CallPopupMenu                = 66
-	CallSetBarItems              = 67
-	CallPluginCall               = 68
-	CallAudioOpen                = 69
-	CallAudioWrite               = 70
-	CallAudioClose               = 71
-	CallHaptic                   = 72
-	CallRequestFrame             = 73
-	CallSetTextInput             = 74
-	CallSetCursor                = 75
-	CallAccessibilityChanged     = 76
-	CallAnnounce                 = 77
-	CallShowMenu                 = 78
-	CallHideMenu                 = 79
-	CallSetBackAvailable         = 80
-	CallShowMagnifier            = 81
-	CallHideMagnifier            = 82
-	CallTextMetrics              = 83
-	CallMeasureText              = 84
-	CallTextAdvances             = 85
-	CallMeasureTextRun           = 86
-	CallDrawText                 = 87
-	CallRegisterFont             = 88
-	CallSetFrameRate             = 89
-	CallSetTabTitle              = 90
-	CallPresentSheet             = 91
-	CallDismissSheet             = 92
-	CallSetSheetDetent           = 93
-	CallSetTitleScroll           = 94
-	CallPictureInPicture         = 95
-	CallReleasePictureInPicture  = 96
-	CallTogglePictureInPicture   = 97
-	CallPictureInPictureRestored = 98
+	CallPlaceNativeMenus         = 67
+	CallPlaceNativeQuickInputs   = 68
+	CallPlaceNativeTabDocks      = 69
+	CallSetBarItems              = 70
+	CallPluginCall               = 71
+	CallAudioOpen                = 72
+	CallAudioWrite               = 73
+	CallAudioClose               = 74
+	CallHaptic                   = 75
+	CallRequestFrame             = 76
+	CallSetTextInput             = 77
+	CallSetCursor                = 78
+	CallAccessibilityChanged     = 79
+	CallAnnounce                 = 80
+	CallShowMenu                 = 81
+	CallHideMenu                 = 82
+	CallSetBackAvailable         = 83
+	CallShowMagnifier            = 84
+	CallHideMagnifier            = 85
+	CallTextMetrics              = 86
+	CallMeasureText              = 87
+	CallTextAdvances             = 88
+	CallMeasureTextRun           = 89
+	CallDrawText                 = 90
+	CallRegisterFont             = 91
+	CallSetFrameRate             = 92
+	CallSetTabTitle              = 93
+	CallPresentSheet             = 94
+	CallDismissSheet             = 95
+	CallSetSheetDetent           = 96
+	CallSetTitleScroll           = 97
+	CallPictureInPicture         = 98
+	CallReleasePictureInPicture  = 99
+	CallTogglePictureInPicture   = 100
+	CallPictureInPictureRestored = 101
 )
 
 // Numbers of events.
 const (
-	EventReady                   = 1
-	EventActive                  = 2
-	EventBackground              = 3
-	EventThemeChanged            = 4
-	EventLocaleChanged           = 5
-	EventTimeZoneChanged         = 6
-	EventOpenURLs                = 7
-	EventMemoryWarning           = 8
-	EventTerminating             = 9
-	EventResized                 = 10
-	EventBackGesture             = 11
-	EventStatusBarTapped         = 12
-	EventViewPressed             = 13
-	EventPluginResult            = 14
-	EventPluginEvent             = 15
-	EventNetworkChanged          = 16
-	EventShareResult             = 17
-	EventMenuPicked              = 18
-	EventBarItemClicked          = 19
-	EventTabSelected             = 20
-	EventStackPopped             = 21
-	EventPopped                  = 22
-	EventBackPressed             = 23
-	EventMessage                 = 24
-	EventWillNavigate            = 25
-	EventNewWindow               = 26
-	EventPageState               = 27
-	EventNavigationStarted       = 28
-	EventNavigationCommitted     = 29
-	EventLoadFinished            = 30
-	EventLoadFailed              = 31
-	EventClosedByPage            = 32
-	EventWindowFront             = 33
-	EventProcessGone             = 34
-	EventPermissionRequested     = 35
-	EventSchemeRequest           = 36
-	EventSchemeCancel            = 37
-	EventAsyncResult             = 38
-	EventCaptured                = 39
-	EventMessageBoxResult        = 40
-	EventFilesResult             = 41
-	EventNotifyDone              = 42
-	EventNotificationClicked     = 43
-	EventFrame                   = 44
-	EventSurfaceChanged          = 45
-	EventSurfaceDestroyed        = 46
-	EventTouch                   = 47
-	EventScroll                  = 48
-	EventKey                     = 49
-	EventTextReplace             = 50
-	EventTextMark                = 51
-	EventTextUnmark              = 52
-	EventTextDelete              = 53
-	EventTextSelect              = 54
-	EventTextCommand             = 55
-	EventTextState               = 56
-	EventTextRange               = 57
-	EventTextBounds              = 58
-	EventTextIndexAt             = 59
-	EventTextInputEnded          = 60
-	EventAccessibilityTree       = 61
-	EventAccessibilityAction     = 62
-	EventSheetDismissed          = 63
-	EventSheetDetent             = 64
-	EventScrollsAt               = 65
-	EventPictureInPictureChanged = 66
-	EventPictureInPictureRestore = 67
-	EventOpenShare               = 68
-	EventStackPopAttempt         = 69
+	EventReady                    = 1
+	EventActive                   = 2
+	EventBackground               = 3
+	EventThemeChanged             = 4
+	EventLocaleChanged            = 5
+	EventTimeZoneChanged          = 6
+	EventOpenURLs                 = 7
+	EventMemoryWarning            = 8
+	EventTerminating              = 9
+	EventResized                  = 10
+	EventBackGesture              = 11
+	EventStatusBarTapped          = 12
+	EventViewPressed              = 13
+	EventPluginResult             = 14
+	EventPluginEvent              = 15
+	EventNetworkChanged           = 16
+	EventShareResult              = 17
+	EventMenuPicked               = 18
+	EventBarItemClicked           = 19
+	EventTabSelected              = 20
+	EventStackPopped              = 21
+	EventPopped                   = 22
+	EventBackPressed              = 23
+	EventMessage                  = 24
+	EventWillNavigate             = 25
+	EventNewWindow                = 26
+	EventPageState                = 27
+	EventNavigationStarted        = 28
+	EventNavigationCommitted      = 29
+	EventLoadFinished             = 30
+	EventLoadFailed               = 31
+	EventClosedByPage             = 32
+	EventWindowFront              = 33
+	EventProcessGone              = 34
+	EventPermissionRequested      = 35
+	EventSchemeRequest            = 36
+	EventSchemeCancel             = 37
+	EventAsyncResult              = 38
+	EventCaptured                 = 39
+	EventMessageBoxResult         = 40
+	EventFilesResult              = 41
+	EventNotifyDone               = 42
+	EventNotificationClicked      = 43
+	EventFrame                    = 44
+	EventSurfaceChanged           = 45
+	EventSurfaceDestroyed         = 46
+	EventTouch                    = 47
+	EventScroll                   = 48
+	EventKey                      = 49
+	EventTextReplace              = 50
+	EventTextMark                 = 51
+	EventTextUnmark               = 52
+	EventTextDelete               = 53
+	EventTextSelect               = 54
+	EventTextCommand              = 55
+	EventTextState                = 56
+	EventTextRange                = 57
+	EventTextBounds               = 58
+	EventTextIndexAt              = 59
+	EventTextInputEnded           = 60
+	EventAccessibilityTree        = 61
+	EventAccessibilityAction      = 62
+	EventSheetDismissed           = 63
+	EventSheetDetent              = 64
+	EventScrollsAt                = 65
+	EventPictureInPictureChanged  = 66
+	EventPictureInPictureRestore  = 67
+	EventOpenShare                = 68
+	EventStackPopAttempt          = 69
+	EventNativeMenuPicked         = 70
+	EventNativeQuickInputSubmit   = 71
+	EventNativeQuickInputOpen     = 72
+	EventNativeQuickInputExpanded = 73
+	EventNativeTabDockSelect      = 74
 )
 
 // AppInfo is the app's bundle and the system's settings, asked once at start.
@@ -1343,6 +1351,51 @@ func (m *PopupMenu) Encode(w *Writer) {
 // Wait reports whether the caller waits for the host to run it.
 func (*PopupMenu) Wait() bool { return false }
 
+// PlaceNativeMenus is native pull-down menu buttons placed over a surface (iOS UIButton + UIMenu); Menus are encoded by Go (encodeNativeMenus).
+type PlaceNativeMenus struct {
+	ID    int
+	Menus []byte
+}
+
+func (m *PlaceNativeMenus) Encode(w *Writer) {
+	w.Uvarint(CallPlaceNativeMenus)
+	w.Int(m.ID)
+	w.Bytes(m.Menus)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*PlaceNativeMenus) Wait() bool { return false }
+
+// PlaceNativeQuickInputs is native Liquid Glass expandable quick-input buttons placed over a surface (iOS UIGlassEffect + UITextField).
+type PlaceNativeQuickInputs struct {
+	ID     int
+	Inputs []byte
+}
+
+func (m *PlaceNativeQuickInputs) Encode(w *Writer) {
+	w.Uvarint(CallPlaceNativeQuickInputs)
+	w.Int(m.ID)
+	w.Bytes(m.Inputs)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*PlaceNativeQuickInputs) Wait() bool { return false }
+
+// PlaceNativeTabDocks is native Liquid Glass floating tab bar capsules placed over a surface (iOS 26+ UIGlassEffect).
+type PlaceNativeTabDocks struct {
+	ID    int
+	Docks []byte
+}
+
+func (m *PlaceNativeTabDocks) Encode(w *Writer) {
+	w.Uvarint(CallPlaceNativeTabDocks)
+	w.Int(m.ID)
+	w.Bytes(m.Docks)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*PlaceNativeTabDocks) Wait() bool { return false }
+
 // SetBarItems is the buttons at the end of the window's navigation bar; BarItemClicked tells which: titles, symbols and icons by index.
 type SetBarItems struct {
 	ID      int
@@ -1566,12 +1619,13 @@ func (m *Announce) Encode(w *Writer) {
 // Wait reports whether the caller waits for the host to run it.
 func (*Announce) Wait() bool { return false }
 
-// ShowMenu is the system's edit menu at a point, with the actions given (cut, copy, paste, selectAll); TextCommand answers.
+// ShowMenu is the system's edit menu at a point, with the actions given (cut, copy, paste, selectAll, or custom:<id>:<label>) and the selected plain text when any; TextCommand answers.
 type ShowMenu struct {
 	ID      int
 	X       float64
 	Y       float64
 	Actions []string
+	Text    string
 }
 
 func (m *ShowMenu) Encode(w *Writer) {
@@ -1580,6 +1634,7 @@ func (m *ShowMenu) Encode(w *Writer) {
 	w.Float(m.X)
 	w.Float(m.Y)
 	w.Strings(m.Actions)
+	w.String(m.Text)
 }
 
 // Wait reports whether the caller waits for the host to run it.
@@ -3030,6 +3085,69 @@ type StackPopAttemptEvent struct {
 func (m *StackPopAttemptEvent) Decode(r *Reader) {
 	m.ID = r.Int()
 	m.Key = r.String()
+}
+
+// NativeMenuPickedEvent is an item of a native pull-down menu button was chosen on the host.
+type NativeMenuPickedEvent struct {
+	ID     int
+	Anchor int
+	Item   int
+}
+
+func (m *NativeMenuPickedEvent) Decode(r *Reader) {
+	m.ID = r.Int()
+	m.Anchor = r.Int()
+	m.Item = r.Int()
+}
+
+// NativeQuickInputSubmitEvent is text was submitted from a native Liquid Glass quick-input capsule.
+type NativeQuickInputSubmitEvent struct {
+	ID     int
+	Anchor int
+	Text   string
+}
+
+func (m *NativeQuickInputSubmitEvent) Decode(r *Reader) {
+	m.ID = r.Int()
+	m.Anchor = r.Int()
+	m.Text = r.String()
+}
+
+// NativeQuickInputOpenEvent is a native Liquid Glass quick-input button was long-pressed to open directly.
+type NativeQuickInputOpenEvent struct {
+	ID     int
+	Anchor int
+}
+
+func (m *NativeQuickInputOpenEvent) Decode(r *Reader) {
+	m.ID = r.Int()
+	m.Anchor = r.Int()
+}
+
+// NativeQuickInputExpandedEvent is a native Liquid Glass quick-input expanded or collapsed.
+type NativeQuickInputExpandedEvent struct {
+	ID       int
+	Anchor   int
+	Expanded bool
+}
+
+func (m *NativeQuickInputExpandedEvent) Decode(r *Reader) {
+	m.ID = r.Int()
+	m.Anchor = r.Int()
+	m.Expanded = r.Bool()
+}
+
+// NativeTabDockSelectEvent is a tab in a native Liquid Glass tab dock was selected by tap or scrub.
+type NativeTabDockSelectEvent struct {
+	ID     int
+	Anchor int
+	Index  int
+}
+
+func (m *NativeTabDockSelectEvent) Decode(r *Reader) {
+	m.ID = r.Int()
+	m.Anchor = r.Int()
+	m.Index = r.Int()
 }
 
 // EventWaits reports whether the host waits for the reply of event op.

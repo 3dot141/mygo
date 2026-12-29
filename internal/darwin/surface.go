@@ -4,9 +4,11 @@ package darwin
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	pngenc "image/png"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"structs"
@@ -948,8 +950,22 @@ func (s *surface) setASCIIInput(ascii bool) {
 // to be the key window that its surface gained or lost the keyboard, as
 // focus events do on the other platforms: AppKit tells views only when
 // the first responder changes.
+func panelTrace(format string, args ...any) {
+	f, err := os.OpenFile("/tmp/sapling-panel-debug.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s [mygo] "+format+"\n", append([]any{time.Now().Format("15:04:05.000")}, args...)...)
+}
+
 func (w *window) surfaceKeyChanged(key bool) {
 	s := w.surface
+	if w.opts.Panel {
+		panelTrace("surfaceKeyChanged key=%v sNil=%v frIsSurf=%v isKey=%v isVis=%v",
+			key, s == nil, s != nil && send(w.win, "firstResponder") == s.view,
+			sendBool(w.win, "isKeyWindow"), sendBool(w.win, "isVisible"))
+	}
 	if s == nil || send(w.win, "firstResponder") != s.view {
 		return
 	}
@@ -1336,6 +1352,12 @@ func registerSurfaceClass() {
 					s.w.pressedLeft(ev)
 				}
 				send(s.w.win, "makeFirstResponder:", uintptr(self))
+			}
+			if s.w.opts.Panel && (kind == platform.PointerDown || kind == platform.PointerUp) {
+				panelTrace("surface mouse kind=%v btn=%d loc=(%.1f,%.1f) isKey=%v isVis=%v frIsSurf=%v appAct=%v",
+					kind, btn, msgPoint(ev, sel("locationInWindow")).X, msgPoint(ev, sel("locationInWindow")).Y,
+					sendBool(s.w.win, "isKeyWindow"), sendBool(s.w.win, "isVisible"),
+					send(s.w.win, "firstResponder") == self, sendBool(s.w.b.app, "isActive"))
 			}
 			s.mouse(kind, ev, btn)
 			if kind == platform.PointerUp && button == 0 {

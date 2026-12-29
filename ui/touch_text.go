@@ -2,6 +2,7 @@ package ui
 
 import (
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
@@ -46,11 +47,14 @@ type touchText struct {
 	// focus leaves what it was for, as Android's TextView has it.
 	menu      bool
 	menuFocus nodeID
+	// tapTarget is the text input a finger press landed on (0 when the press
+	// hit a button, empty space, or other non-text-input control).
 	// tapFocus had the focus as the finger last went down, with the
 	// selection tapSel and the edit menu showing or not (tapMenu).
-	tapFocus nodeID
-	tapSel   platform.TextRange
-	tapMenu  bool
+	tapTarget nodeID
+	tapFocus  nodeID
+	tapSel    platform.TextRange
+	tapMenu   bool
 }
 
 // touchSurfaceHost is the side of a host whose surface is a touch
@@ -96,30 +100,94 @@ func (c contentClient) BoundsForRange(r platform.TextRange) (platform.RectF, pla
 
 func (c contentClient) IndexForPoint(x, y float64) (int, bool) { return c.index(x, y) }
 
-// handles returns the client of the input whose handles show and the
-// places of its selection's ends, in the window.
+// handles returns the selection's ends and range for either the focused
+// text input (with non-nil c) or a focused read-only Selectable text /
+// Selectable container (with nil c and non-empty selection), in the
+// content's DIPs.
 func (f *fingers) handles() (c platform.TextInputClient, start, end platform.RectF, sel platform.TextRange, ok bool) {
 	e, t := f.e, &f.tx
 	if t.id == 0 || t.id != e.focused || e.n(t.id).gen != t.gen || e.n(t.id).flags&flagRemoved != 0 {
 		return nil, start, end, sel, false
 	}
-	if c = f.textClient(); c == nil {
+	if c = f.textClient(); c != nil {
+		sel = c.Selection().Range
+		var got bool
+		if start, _, got = c.BoundsForRange(platform.TextRange{Start: sel.Start, End: sel.Start}); !got {
+			return nil, start, end, sel, false
+		}
+		if end, _, got = c.BoundsForRange(platform.TextRange{Start: sel.End, End: sel.End}); !got {
+			return nil, start, end, sel, false
+		}
+		// Hidden as what holds the text scrolled it away.
+		r := e.absRect(t.id)
+		if end.Y+end.H < float64(r.Y)-1 || start.Y > float64(r.Y+r.H)+1 {
+			return nil, start, end, sel, false
+		}
+		return c, start, end, sel, true
+	}
+	// Read-only Selectable text or Selectable container (e.g. Markdown).
+	start, end, ok = f.readOnlyHandles(t.id)
+	if !ok {
 		return nil, start, end, sel, false
 	}
-	sel = c.Selection().Range
-	var got bool
-	if start, _, got = c.BoundsForRange(platform.TextRange{Start: sel.Start, End: sel.Start}); !got {
-		return nil, start, end, sel, false
+	return nil, start, end, platform.TextRange{Start: 0, End: 1}, true
+}
+
+// readOnlyHandles returns the start and end caret rects (in content DIPs)
+// of a focused Selectable textNode or selScope when it holds a non-empty
+// selection visible within its clip.
+func (f *fingers) readOnlyHandles(id nodeID) (start, end platform.RectF, ok bool) {
+	e := f.e
+	xe := e.ext[id]
+	var sc *selScope
+	if xe != nil {
+		if s := xe.scoped(); s != nil && s.made && !s.off {
+			sc = s
+		}
 	}
-	if end, _, got = c.BoundsForRange(platform.TextRange{Start: sel.End, End: sel.End}); !got {
-		return nil, start, end, sel, false
+	if sc == nil {
+		sc = e.scopeOfText(id)
 	}
-	// Hidden as what holds the text scrolled it away.
-	r := e.absRect(t.id)
-	if end.Y+end.H < float64(r.Y)-1 || start.Y > float64(r.Y+r.H)+1 {
-		return nil, start, end, sel, false
+	if sc != nil {
+		pa, pb, hasSel := sc.bounds()
+		if !hasSel || pa.id == 0 || pb.id == 0 {
+			return start, end, false
+		}
+		layA, oxA, oyA := sc.layout(pa.id)
+		sx, sy, sh := layA.Caret(pa.at)
+		layB, oxB, oyB := sc.layout(pb.id)
+		ex, ey, eh := layB.Caret(pb.at)
+		start = platform.RectF{X: float64(oxA + sx), Y: float64(oyA + sy), H: float64(sh)}
+		end = platform.RectF{X: float64(oxB + ex), Y: float64(oyB + ey), H: float64(eh)}
+		if clip := e.clipOf(sc.id); !clip.Empty() {
+			if end.Y+end.H < float64(clip.Y)-1 || start.Y > float64(clip.Y+clip.H)+1 {
+				return start, end, false
+			}
+		}
+		return start, end, true
 	}
-	return c, start, end, sel, true
+	if xe == nil {
+		return start, end, false
+	}
+	if tn, ok := xe.widgetOf().(*textNode); ok && tn.selectable {
+		a, b := tn.sel()
+		if a >= b {
+			return start, end, false
+		}
+		lay, ox, oy := tn.layout()
+		r := e.absRect(id)
+		sx, sy, sh := lay.Caret(a)
+		ex, ey, eh := lay.Caret(b)
+		start = platform.RectF{X: float64(r.X + ox + sx), Y: float64(r.Y + oy + sy), H: float64(sh)}
+		end = platform.RectF{X: float64(r.X + ox + ex), Y: float64(r.Y + oy + ey), H: float64(eh)}
+		if clip := e.clipOf(id); !clip.Empty() {
+			if end.Y+end.H < float64(clip.Y)-1 || start.Y > float64(clip.Y+clip.H)+1 {
+				return start, end, false
+			}
+		}
+		return start, end, true
+	}
+	return start, end, false
 }
 
 // caretHandle reports whether a caret, with nothing selected, has a
@@ -217,23 +285,27 @@ func (f *fingers) dragHandle(x, y float32) {
 		return
 	}
 	t := &f.tx
-	// The line above the finger, which hides what is under it.
-	i, found := c.IndexForPoint(float64(x), float64(y-12))
-	if !found {
+	if c != nil {
+		// The line above the finger, which hides what is under it.
+		i, found := c.IndexForPoint(float64(x), float64(y-12))
+		if !found {
+			return
+		}
+		to := sel
+		switch t.held {
+		case handleCaret:
+			to = platform.TextRange{Start: i, End: i}
+		case handleStart:
+			to.Start = min(i, sel.End-1)
+		case handleEnd:
+			to.End = max(i, sel.Start+1)
+		}
+		if s, ok := c.(platform.TextSelectionSetter); ok && to != sel {
+			f.e.handle(func() { s.SetTextSelection(to) })
+			f.haptic("selection")
+		}
+	} else if !f.dragReadOnlyHandle(t.id, t.held, x, y-12) {
 		return
-	}
-	to := sel
-	switch t.held {
-	case handleCaret:
-		to = platform.TextRange{Start: i, End: i}
-	case handleStart:
-		to.Start = min(i, sel.End-1)
-	case handleEnd:
-		to.End = max(i, sel.Start+1)
-	}
-	if s, ok := c.(platform.TextSelectionSetter); ok && to != sel {
-		f.e.handle(func() { s.SetTextSelection(to) })
-		f.haptic("selection")
 	}
 	// The system's magnifier is in the window's DIPs, which a zoom scales.
 	at := f.e.windowPoint(Point{x, y})
@@ -241,6 +313,82 @@ func (f *fingers) dragHandle(x, y float32) {
 	t.caretAt = f.now()
 	f.e.mark(f.e.root, dirtyPaint)
 	f.e.wake()
+}
+
+// dragReadOnlyHandle updates a focused Selectable textNode or selScope's
+// selection end to the rune closest to (x, y) in content DIPs.
+func (f *fingers) dragReadOnlyHandle(id nodeID, held int, x, y float32) bool {
+	e := f.e
+	xe := e.ext[id]
+	var sc *selScope
+	if xe != nil {
+		if s := xe.scoped(); s != nil && s.made && !s.off {
+			sc = s
+		}
+	}
+	if sc == nil {
+		sc = e.scopeOfText(id)
+	}
+	if sc != nil {
+		pa, pb, hasSel := sc.bounds()
+		if !hasSel {
+			return false
+		}
+		np := sc.textAt(Point{x, y})
+		if np.id == 0 {
+			return false
+		}
+		changed := false
+		switch held {
+		case handleStart:
+			if sc.compare(np, pb) < 0 && np != pa {
+				sc.anchor, sc.caret = pb, np
+				changed = true
+			}
+		case handleEnd:
+			if sc.compare(np, pa) > 0 && np != pb {
+				sc.anchor, sc.caret = pa, np
+				changed = true
+			}
+		}
+		if changed {
+			sc.sync()
+			f.haptic("selection")
+		}
+		return true
+	}
+	if xe == nil {
+		return false
+	}
+	if tn, ok := xe.widgetOf().(*textNode); ok && tn.selectable {
+		a, b := tn.sel()
+		if a >= b {
+			return false
+		}
+		r := e.absRect(id)
+		i := tn.indexAt(x-r.X, y-r.Y)
+		changed := false
+		switch held {
+		case handleStart:
+			na := max(0, min(i, b-1))
+			if na != a {
+				tn.anchor, tn.caret = b, na
+				changed = true
+			}
+		case handleEnd:
+			nb := max(a+1, i)
+			if nb != b {
+				tn.anchor, tn.caret = a, nb
+				changed = true
+			}
+		}
+		if changed {
+			e.mark(id, dirtyPaint)
+			f.haptic("selection")
+		}
+		return true
+	}
+	return false
 }
 
 // releaseHandle lets go of the handle a finger held: the magnifier goes,
@@ -253,18 +401,70 @@ func (f *fingers) releaseHandle() {
 	f.e.wake()
 }
 
+// selectedText returns the plain text currently selected in a read-only
+// Selectable container or text node, or "" when none is selected.
+func (f *fingers) selectedText(id nodeID) string {
+	if id == 0 {
+		return ""
+	}
+	e := f.e
+	if sc := f.activeScope(id); sc != nil {
+		if _, _, ok := sc.bounds(); ok {
+			return sc.plainText(sc.parts())
+		}
+		return ""
+	}
+	if xe := e.ext[id]; xe != nil {
+		if tn, ok := xe.widgetOf().(*textNode); ok && tn.selectable {
+			a, b := tn.sel()
+			if a < b {
+				runes := []rune(e.texts[id])
+				a = max(0, min(a, len(runes)))
+				b = max(a, min(b, len(runes)))
+				return string(runes[a:b])
+			}
+		}
+	}
+	return ""
+}
+
 // showEditMenu shows the system's menu of editing commands over the
 // selection of the input with the focus.
 func (f *fingers) showEditMenu() {
 	e := f.e
 	var actions []string
+	sc := f.activeScope(e.focused)
+	selText := f.selectedText(e.focused)
+	// When custom SelectionActions are present on a read-only selection, keep
+	// the horizontal edit pill focused on custom actions + Copy + system
+	// Look Up / Translate / Share without Select All crowding out Copy.
+	omitSelectAll := f.textClient() == nil && selText != "" && sc != nil && len(sc.actions) > 0
 	for _, name := range [...]string{"cut", "copy", "paste", "selectAll"} {
+		if name == "selectAll" && omitSelectAll {
+			continue
+		}
 		if e.command(name, false) {
 			actions = append(actions, name)
 		}
 	}
+	if sc != nil && len(sc.actions) > 0 {
+		if _, _, hasSel := sc.bounds(); hasSel {
+			for _, act := range sc.actions {
+				if act.ID != "" && act.Label != "" {
+					actions = append(actions, "custom:"+act.ID+":"+act.Label)
+				}
+			}
+		}
+	}
 	if len(actions) == 0 || e.focused == 0 {
 		return
+	}
+	if len(selText) > 16384 {
+		cut := 16384
+		for cut > 0 && !utf8.RuneStart(selText[cut]) {
+			cut--
+		}
+		selText = selText[:cut]
 	}
 	var x, y float64
 	if _, a, b, _, ok := f.handles(); ok {
@@ -276,9 +476,21 @@ func (f *fingers) showEditMenu() {
 	// The system's menu is in the window's DIPs, which a zoom scales.
 	at := f.e.windowPoint(Point{float32(x), float32(y)})
 	f.touchSurface(func(s platform.TouchSurface) {
-		s.ShowEditMenu(float64(at.X), float64(at.Y), actions)
+		s.ShowEditMenu(float64(at.X), float64(at.Y), actions, selText)
 		f.tx.menu, f.tx.menuFocus = true, e.focused
 	})
+}
+
+// activeScope returns the active Selectable container for id, whether id is
+// the container itself or one of its text descendants.
+func (f *fingers) activeScope(id nodeID) *selScope {
+	e := f.e
+	if xe := e.ext[id]; xe != nil {
+		if s := xe.scoped(); s != nil && s.made && !s.off {
+			return s
+		}
+	}
+	return e.scopeOfText(id)
 }
 
 // hideEditMenu takes the system's edit menu away, where it shows.
@@ -290,14 +502,52 @@ func (f *fingers) hideEditMenu() {
 	f.touchSurface(func(s platform.TouchSurface) { s.HideEditMenu() })
 }
 
-// textDown notes what has the focus as a finger lands, with its
-// selection, and takes the edit menu away, as a finger landing does.
-func (f *fingers) textDown() {
+// textTargetAt returns the flagTextInput node that a press at (x, y) lands on,
+// or 0 if the press hits a clickable/focusable control (e.g. a Send or
+// KeepFocus button) or empty space outside any text input.
+func (f *fingers) textTargetAt(x, y float32) nodeID {
+	e := f.e
+	p := Point{x, y}
+	id := e.hit(p)
+	if id == 0 {
+		return 0
+	}
+	deep := e.deepHit(p)
+	if !e.within(deep, id) {
+		deep = id
+	} else if e.disabledIn(deep, id) {
+		return 0
+	}
+	var target nodeID
+	e.chain(id, func(a nodeID) bool {
+		n := e.n(a)
+		if n.flags&flagDisabled != 0 {
+			target = 0
+			return true
+		}
+		if target == 0 && n.flags&(flagClickable|flagFocusable|flagTextInput|flagDragWindow) != 0 {
+			target = a
+		}
+		return false
+	})
+	if target != 0 && e.n(target).flags&flagTextInput != 0 {
+		return target
+	}
+	return 0
+}
+
+// textDown notes whether a finger landed on a text input, what had the focus
+// with its selection, and takes the edit menu away, as a finger landing does.
+func (f *fingers) textDown(x, y float32) {
 	t := &f.tx
-	t.tapFocus, t.tapMenu, t.tapSel = f.e.focused, t.menu, platform.TextRange{}
-	if f.e.focused != 0 && f.e.n(f.e.focused).flags&flagTextInput != 0 {
-		if c := f.textClient(); c != nil {
-			t.tapSel = c.Selection().Range
+	target := f.textTargetAt(x, y)
+	t.tapTarget, t.tapFocus, t.tapMenu, t.tapSel = target, 0, t.menu, platform.TextRange{}
+	if target != 0 {
+		t.tapFocus = f.e.focused
+		if f.e.focused == target {
+			if c := f.textClient(); c != nil {
+				t.tapSel = c.Selection().Range
+			}
 		}
 	}
 	f.hideEditMenu()
@@ -310,7 +560,7 @@ func (f *fingers) textDown() {
 func (f *fingers) textTapped() {
 	e, t := f.e, &f.tx
 	id := e.focused
-	if id == 0 || e.n(id).flags&flagTextInput == 0 {
+	if id == 0 || e.n(id).flags&flagTextInput == 0 || id != t.tapTarget {
 		return
 	}
 	c := f.textClient()

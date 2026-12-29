@@ -300,3 +300,47 @@ func (e *engine) windowGlass(list []platform.GlassPlacement) {
 		p.CornerRadius *= z
 	}
 }
+
+// windowNativeMenus maps native menu anchor frames to the window's DIPs.
+func (e *engine) windowNativeMenus(list []platform.NativeMenuPlacement) {
+	if !e.zoomed() {
+		return
+	}
+	z := float64(e.zoom.z)
+	for i := range list {
+		p := &list[i]
+		p.Frame, p.Clip = e.toWindow(p.Frame), e.toWindow(p.Clip)
+		p.Radius *= z
+		for j := range p.Covers {
+			p.Covers[j] = e.toWindow(p.Covers[j])
+		}
+	}
+}
+
+// windowNativeQuickInputs maps native quick-input anchor frames to the window's DIPs.
+func (e *engine) windowNativeQuickInputs(list []platform.NativeQuickInputPlacement) {
+	if !e.zoomed() {
+		return
+	}
+	for i := range list {
+		p := &list[i]
+		p.Frame, p.Clip = e.toWindow(p.Frame), e.toWindow(p.Clip)
+		for j := range p.Covers {
+			p.Covers[j] = e.toWindow(p.Covers[j])
+		}
+	}
+}
+
+// windowNativeTabDocks maps native tab dock anchor frames to the window's DIPs.
+func (e *engine) windowNativeTabDocks(list []platform.NativeTabDockPlacement) {
+	if !e.zoomed() {
+		return
+	}
+	for i := range list {
+		p := &list[i]
+		p.Frame, p.Clip = e.toWindow(p.Frame), e.toWindow(p.Clip)
+		for j := range p.Covers {
+			p.Covers[j] = e.toWindow(p.Covers[j])
+		}
+	}
+}

@@ -5,6 +5,7 @@ package automation
 import (
 	"bufio"
 	"bytes"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ type request struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
+	Token  string          `json:"token,omitempty"`
 }
 
 // response is the line that answers a request: its Result, or its Error.
@@ -66,6 +68,8 @@ const (
 	codeTimeout = "timeout"
 	// codeFailed: the app could not do it, as a script that threw.
 	codeFailed = "failed"
+	// codeUnauthorized: the listener requires a token and the request did not match.
+	codeUnauthorized = "unauthorized"
 )
 
 func errorf(code, format string, args ...any) *Error {
@@ -88,18 +92,35 @@ type driver interface {
 
 // serve answers the connections of l until it closes.
 func serve(l net.Listener, d driver) {
+	serveAuth(l, d, "", nil)
+}
+
+// serveAuth answers the connections of l until it closes, enforcing token if non-empty.
+func serveAuth(l net.Listener, d driver, token string, track func(net.Conn, bool)) {
 	for {
 		c, err := l.Accept()
 		if err != nil {
 			return
 		}
-		go serveConn(c, d)
+		if track != nil {
+			track(c, true)
+		}
+		go func(conn net.Conn) {
+			if track != nil {
+				defer track(conn, false)
+			}
+			serveConnAuth(conn, d, token)
+		}(c)
 	}
 }
 
 // serveConn answers the requests of a connection in order, each once the
 // one before it is answered, until the client closes it.
 func serveConn(c io.ReadWriteCloser, d driver) {
+	serveConnAuth(c, d, "")
+}
+
+func serveConnAuth(c io.ReadWriteCloser, d driver, token string) {
 	defer c.Close()
 	sc := bufio.NewScanner(c)
 	sc.Buffer(make([]byte, 0, 64<<10), maxLine)
@@ -110,7 +131,7 @@ func serveConn(c io.ReadWriteCloser, d driver) {
 		if len(line) == 0 {
 			continue
 		}
-		if enc.Encode(handle(d, line)) != nil {
+		if enc.Encode(handleAuth(d, line, token)) != nil {
 			return
 		}
 	}
@@ -121,11 +142,19 @@ func serveConn(c io.ReadWriteCloser, d driver) {
 
 // handle answers a line.
 func handle(d driver, line []byte) response {
+	return handleAuth(d, line, "")
+}
+
+func handleAuth(d driver, line []byte, token string) response {
 	var req request
 	if err := json.Unmarshal(line, &req); err != nil {
 		return response{Error: errorf(codeParse, "%v", err)}
 	}
 	res := response{ID: req.ID}
+	if token != "" && subtle.ConstantTimeCompare([]byte(req.Token), []byte(token)) != 1 {
+		res.Error = errorf(codeUnauthorized, "unauthorized: valid token required")
+		return res
+	}
 	v, err := call(d, req)
 	if err != nil {
 		var e *Error

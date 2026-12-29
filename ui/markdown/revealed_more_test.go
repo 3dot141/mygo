@@ -121,3 +121,61 @@ func TestRevealedBySentence(t *testing.T) {
 		t.Errorf("done: not revealed, showing %q", shows(tt))
 	}
 }
+
+// With Reveal.ShowInitial, remounting a streaming view shows already-received
+// text immediately without fading or replaying it, while text arriving
+// afterward still reveals and fades in smoothly.
+func TestRevealShowInitialSkipsRemountReplayAndFadesDelta(t *testing.T) {
+	const initial = "已有正文不会重放。"
+	m, tt := newRevealChat(t, initial, &Options{Reveal: &Reveal{ShowInitial: true}}, 600, 400)
+	if got := shows(tt); got != initial {
+		t.Fatalf("first frame showed %q, want %q", got, initial)
+	}
+	if !m.revealed() {
+		t.Fatal("initial text with ShowInitial was not immediately revealed")
+	}
+	if tt.Timers() > 0 {
+		t.Fatalf("ShowInitial scheduled %d timers with no new delta", tt.Timers())
+	}
+
+	// Appending new text afterward reveals smoothly with fade-in.
+	const delta = "后续新吐出的内容继续淡入。"
+	m.text.Set(initial + delta)
+	tt.Frame()
+	if m.revealed() {
+		t.Fatal("appended delta should not be immediately revealed")
+	}
+	faded := false
+	for range 40 {
+		tt.Advance(16 * time.Millisecond)
+		if m.md.st.reveal.fading() {
+			faded = true
+		}
+		if m.revealed() {
+			break
+		}
+	}
+	if !faded {
+		t.Error("appended delta did not fade in")
+	}
+	if !m.revealed() || shows(tt) != initial+delta {
+		t.Fatalf("after reveal: revealed=%v shows=%q", m.revealed(), shows(tt))
+	}
+
+	// Starting empty with ShowInitial still reveals the very first tokens smoothly.
+	m2, tt2 := newRevealChat(t, "", &Options{Reveal: &Reveal{ShowInitial: true}}, 600, 400)
+	m2.text.Set("首句新词也会平滑淡入。")
+	tt2.Frame()
+	if m2.revealed() {
+		t.Fatal("first tokens arriving after empty mount should reveal smoothly")
+	}
+	for range 40 {
+		tt2.Advance(16 * time.Millisecond)
+		if m2.revealed() {
+			break
+		}
+	}
+	if !m2.revealed() || shows(tt2) != "首句新词也会平滑淡入。" {
+		t.Fatalf("empty mount reveal failed: revealed=%v shows=%q", m2.revealed(), shows(tt2))
+	}
+}

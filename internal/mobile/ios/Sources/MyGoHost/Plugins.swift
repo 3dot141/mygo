@@ -125,6 +125,7 @@ public enum PluginHost {
 final class PluginViewWindow: HostWindow {
     init(id: Int, view: UIView) {
         super.init(id: id)
+        isMultipleTouchEnabled = true
         view.frame = bounds
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         addSubview(view)

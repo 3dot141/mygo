@@ -12,9 +12,9 @@ import (
 // appearance. The zero Color is "not set": Transparent is set.
 type Color struct {
 	R, G, B, A uint8
-	// token is the index of a color of Palette plus one, or a pair of
-	// LightDark from adaptiveBase, 0 for none. Its A is a factor applied
-	// to the theme's color.
+	// token is the index of a color of Palette plus one, or adaptiveBase for a
+	// pair of LightDark (whose 16-bit table index is stored in R<<8 | G), 0 for none.
+	// Its A is a factor applied to the theme's color.
 	token uint8
 	set   bool
 	// wide is the color outside the sRGB gamut that R, G and B are the
@@ -191,7 +191,7 @@ func (c Color) Pair() (light, dark Color, ok bool) {
 	if c.token < adaptiveBase {
 		return Color{}, Color{}, false
 	}
-	i := uint32(c.token - adaptiveBase)
+	i := uint32(c.R)<<8 | uint32(c.G)
 	if i >= adaptive.n.Load() {
 		return Color{}, Color{}, false
 	}
@@ -260,7 +260,7 @@ func tok(i uint8) Color { return Color{token: i, A: 255, set: true} }
 //	alert := s.LightDark(s.Hex("#9a6700"), s.Hex("#d29922"))
 //
 // Make such colors once, as package variables or in a theme: a program
-// tells apart 224 pairs, and pairs past them show light.
+// tells apart 4096 pairs, and pairs past them show light.
 func LightDark(light, dark Color) Color {
 	if light == dark {
 		return light
@@ -269,33 +269,34 @@ func LightDark(light, dark Color) Color {
 	defer adaptive.Unlock()
 	pair := [2]Color{light, dark}
 	if i, ok := adaptive.index[pair]; ok {
-		return Color{token: i, A: 255, set: true}
+		return Color{R: uint8(i >> 8), G: uint8(i), token: adaptiveBase, A: 255, set: true}
 	}
 	n := adaptive.n.Load()
 	if n >= adaptiveMax {
 		return light
 	}
 	adaptive.pairs[n] = pair
-	i := uint8(adaptiveBase + n)
+	i := uint16(n)
 	if adaptive.index == nil {
-		adaptive.index = map[[2]Color]uint8{}
+		adaptive.index = map[[2]Color]uint16{}
 	}
 	adaptive.index[pair] = i
 	adaptive.n.Store(n + 1)
-	return Color{token: i, A: 255, set: true}
+	return Color{R: uint8(i >> 8), G: uint8(i), token: adaptiveBase, A: 255, set: true}
 }
 
 // The tokens of colors LightDark made start after Palette's.
 const (
 	adaptiveBase = 32
-	adaptiveMax  = 256 - adaptiveBase
+	adaptiveMax  = 4096
 )
 
-// adaptive holds the pairs of LightDark: pairs[i] is token adaptiveBase+i,
-// written before n counts it, so that painting reads it without the lock.
+// adaptive holds the pairs of LightDark: pairs[i] is token adaptiveBase with
+// index i encoded in (R, G), written before n counts it, so that painting
+// reads it without the lock.
 var adaptive struct {
 	sync.Mutex
 	pairs [adaptiveMax][2]Color
-	index map[[2]Color]uint8
+	index map[[2]Color]uint16
 	n     atomic.Uint32
 }

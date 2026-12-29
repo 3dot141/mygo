@@ -12,9 +12,16 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
 
     let root = RootViewController()
     var window: UIWindow?
+    var appearanceStyle: UIUserInterfaceStyle = .unspecified
     var windows: [Int: HostWindow] = [:]
     /// The windows on screen, the one in front last.
     var pickers: [UIDocumentPickerViewController: Int] = [:]
+    private struct PasteSnapshot {
+        let text: String
+        let hasText: Bool
+        let png: [UInt8]
+    }
+    private var pasteSnapshot: PasteSnapshot?
 
     /// The view controller to present over: the root, or what it presents.
     var presenter: UIViewController {
@@ -87,7 +94,18 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
 
     func setAppearance(_ c: SetAppearanceCall) {
         let style: UIUserInterfaceStyle = c.source == "dark" ? .dark : c.source == "light" ? .light : .unspecified
+        appearanceStyle = style
         window?.overrideUserInterfaceStyle = style
+        for scene in UIApplication.shared.connectedScenes {
+            if let ws = scene as? UIWindowScene {
+                for w in ws.windows { w.overrideUserInterfaceStyle = style }
+            }
+        }
+        for w in windows.values {
+            if let sw = w as? SurfaceWindow, sw.isFirstResponder {
+                sw.reloadInputViews()
+            }
+        }
     }
 
     func screen() -> ScreenReply {
@@ -127,6 +145,9 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
     }
 
     func placeViews(_ c: PlaceViewsCall) { surface(c.id)?.placeViews(c.places) }
+    func placeNativeMenus(_ c: PlaceNativeMenusCall) { surface(c.id)?.placeNativeMenus(c.menus) }
+    func placeNativeQuickInputs(_ c: PlaceNativeQuickInputsCall) { surface(c.id)?.placeNativeQuickInputs(c.inputs) }
+    func placeNativeTabDocks(_ c: PlaceNativeTabDocksCall) { surface(c.id)?.placeNativeTabDocks(c.docks) }
 
     func showWindow(_ c: ShowWindowCall) {
         guard let w = windows[c.id] else { return }
@@ -321,12 +342,113 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
 
     // The system.
 
+    static let imagePasteboardTypes: [String] = [
+        UTType.png.identifier,
+        UTType.jpeg.identifier,
+        "public.heic",
+        "public.heif",
+        UTType.gif.identifier,
+        UTType.webP.identifier,
+        "org.webmproject.webp",
+        UTType.tiff.identifier,
+        UTType.bmp.identifier,
+        UTType.image.identifier,
+    ]
+
+    static func hasClipboardImage(_ pb: UIPasteboard = .general) -> Bool {
+        if pb.hasImages { return true }
+        return pb.contains(pasteboardTypes: imagePasteboardTypes)
+    }
+
+    private static func isValidPNG(_ data: Data) -> Bool {
+        data.count >= 8 && data.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    }
+
+    private static func pngDataNormalized(_ img: UIImage) -> Data? {
+        if img.imageOrientation == .up {
+            return img.pngData()
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = img.scale
+        let renderer = UIGraphicsImageRenderer(size: img.size, format: format)
+        let normalized = renderer.image { _ in
+            img.draw(in: CGRect(origin: .zero, size: img.size))
+        }
+        return normalized.pngData()
+    }
+
+    static func readClipboardImagePNG(_ pb: UIPasteboard = .general) -> Data? {
+        if let rawPNG = pb.data(forPasteboardType: UTType.png.identifier), isValidPNG(rawPNG) {
+            return rawPNG
+        }
+        if pb.hasImages, let img = pb.image, let png = pngDataNormalized(img), !png.isEmpty {
+            return png
+        }
+        if let img = pb.images?.first, let png = pngDataNormalized(img), !png.isEmpty {
+            return png
+        }
+        for t in imagePasteboardTypes {
+            if let data = pb.data(forPasteboardType: t), !data.isEmpty {
+                if t == UTType.png.identifier && isValidPNG(data) { return data }
+                if let img = UIImage(data: data), let png = pngDataNormalized(img), !png.isEmpty {
+                    return png
+                }
+            }
+        }
+        for item in pb.items {
+            for (k, v) in item {
+                if let img = v as? UIImage, let png = pngDataNormalized(img), !png.isEmpty {
+                    return png
+                }
+                let isImageType = UTType(k)?.conforms(to: .image) == true
+                if isImageType, let data = v as? Data, !data.isEmpty {
+                    if k == UTType.png.identifier && isValidPNG(data) { return data }
+                    if let img = UIImage(data: data), let png = pngDataNormalized(img), !png.isEmpty {
+                        return png
+                    }
+                }
+                if let u = v as? URL, u.isFileURL,
+                   let data = try? Data(contentsOf: u), !data.isEmpty,
+                   let img = UIImage(data: data), let png = pngDataNormalized(img), !png.isEmpty {
+                    return png
+                }
+            }
+        }
+        return nil
+    }
+
+    func withPasteSnapshot(_ body: () -> Void) {
+        let pb = UIPasteboard.general
+        var text = ""
+        if pb.hasStrings, let s = pb.string, !s.isEmpty {
+            text = s
+        } else if pb.hasURLs, let u = pb.url?.absoluteString, !u.isEmpty {
+            text = u
+        }
+        var png: [UInt8] = []
+        if Self.hasClipboardImage(pb), let data = Self.readClipboardImagePNG(pb) {
+            png = Array(data)
+        }
+        let prev = pasteSnapshot
+        pasteSnapshot = PasteSnapshot(text: text, hasText: !text.isEmpty, png: png)
+        defer { pasteSnapshot = prev }
+        body()
+    }
+
     func clipboardText() -> ClipboardTextReply {
         var r = ClipboardTextReply()
+        if let snap = pasteSnapshot {
+            r.text = snap.text
+            r.ok = snap.hasText
+            return r
+        }
         let pb = UIPasteboard.general
         if pb.hasStrings {
             r.text = pb.string ?? ""
-            r.ok = true
+            r.ok = !r.text.isEmpty
+        } else if pb.hasURLs {
+            r.text = pb.url?.absoluteString ?? ""
+            r.ok = !r.text.isEmpty
         }
         return r
     }
@@ -589,7 +711,13 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
 
     func clipboardImage() -> ClipboardImageReply {
         var r = ClipboardImageReply()
-        if UIPasteboard.general.hasImages, let png = UIPasteboard.general.image?.pngData() { r.png = Array(png) }
+        if let snap = pasteSnapshot {
+            r.png = snap.png
+            return r
+        }
+        if Self.hasClipboardImage(.general), let png = Self.readClipboardImagePNG(.general) {
+            r.png = Array(png)
+        }
         return r
     }
 

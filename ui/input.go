@@ -878,6 +878,7 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 	last := e.countAt
 	e.countAt = noCount
 	e.menuRelease = nil
+	e.deferFocusPending, e.deferFocusFrom, e.deferFocusTarget = false, 0, 0
 	if e.tips != nil {
 		e.tips.pressed()
 	}
@@ -951,7 +952,15 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 	// The primary button's alone: the others, as one opening no context
 	// menu or a middle click, leave it.
 	if i := e.layerIndex(deep); button == 0 && !keep && (i < 0 || e.layers[i].flags&layerKeepFocus == 0) {
-		e.setFocus(focus, false)
+		if e.lastTouch && target != 0 && e.n(target).flags&flagClickable != 0 &&
+			e.focused != 0 && e.n(e.focused).flags&flagTextInput != 0 &&
+			(focus == 0 || e.n(focus).flags&flagTextInput == 0) {
+			e.deferFocusPending = true
+			e.deferFocusFrom = e.focused
+			e.deferFocusTarget = focus
+		} else {
+			e.setFocus(focus, false)
+		}
 	}
 	if target == 0 {
 		return
@@ -1012,6 +1021,8 @@ func (e *engine) endPress() {
 // pointerUp releases a press, clicking what it pressed if the pointer is
 // still on it.
 func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
+	deferPending, deferFrom, deferTarget := e.deferFocusPending, e.deferFocusFrom, e.deferFocusTarget
+	e.deferFocusPending, e.deferFocusFrom, e.deferFocusTarget = false, 0, 0
 	if p != e.pointer && (e.pressed != 0 || e.gesture != nil || e.barDrag.id != 0) {
 		// A release away from where the pointer last moved, as one the
 		// system sent no moves before, moves the press there first: a
@@ -1058,12 +1069,47 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 		clicks = e.pressClicks[button]
 	}
 	e.pointerTo(id, kind, p, button, clicks)
-	if !canceled && button == 0 && !e.pressTaken && (e.absRect(id).Contains(e.unpose(id, p)) || e.holdsAt(id, p)) {
+	if !canceled && button == 0 && !e.pressTaken && e.hitPressed(id, p) {
+		// Commit any active IME marked text before OnClick runs so tapping a
+		// Send button while composing (e.g. iOS Pinyin) sends the composed text
+		// on the first tap instead of seeing an empty/stale draft.
+		if deferPending && e.focused == deferFrom && deferFrom != 0 {
+			e.commitFocusedComposition(deferFrom)
+		}
 		if x := e.ext[id]; x != nil && x.onClick != nil && !e.disabledIn(id, 0) && e.shown(id) {
 			e.click(x, e.pressMods)
 		}
+		if deferPending && e.focused == deferFrom && deferFrom != 0 {
+			if deferTarget == 0 || e.n(deferTarget).flags&flagRemoved == 0 {
+				e.setFocus(deferTarget, false)
+			}
+		}
 	}
 	e.rehover()
+}
+
+// hitPressed reports whether a release at p still lands on the pressed node id,
+// accounting for pressed scale-down feedback (e.g. Pressed(Scale(0.92))) so a
+// stationary finger near a button's rim does not lose its click as the button shrinks.
+func (e *engine) hitPressed(id nodeID, p Point) bool {
+	r := e.absRect(id)
+	if r.Contains(e.unpose(id, p)) || e.holdsAt(id, p) {
+		return true
+	}
+	if e.n(id).flags&(flagMoving|flagPosed) != 0 {
+		st := e.style(id)
+		if st.Pose.X == 0 && st.Pose.Y == 0 && st.Pose.Rotate == 0 &&
+			(st.Pose.ScaleX > 0 && st.Pose.ScaleX < 1 || st.Pose.ScaleY > 0 && st.Pose.ScaleY < 1) {
+			pp := p
+			if par := e.n(id).parent; par != 0 {
+				pp = e.unpose(par, p)
+			}
+			if r.Contains(pp) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // holdsAt reports whether p is over what id holds out of its box, as a

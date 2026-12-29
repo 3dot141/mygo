@@ -56,3 +56,17 @@ func oldOver(c, base Color) Color {
 	o.A = base.A
 	return o
 }
+
+func TestLightDarkSupportsMoreThan224Pairs(t *testing.T) {
+	var last Color
+	var wantL, wantD Color
+	for i := 0; i < 320; i++ {
+		wantL = RGB(uint8(i%251), uint8((i/251)+1), 240)
+		wantD = RGB(uint8(i%251), uint8((i/251)+1), 20)
+		last = LightDark(wantL, wantD)
+	}
+	l, d, ok := last.Pair()
+	if !ok || l != wantL || d != wantD {
+		t.Fatalf("expected >224th LightDark pair to remain adaptive, got ok=%v l=%v d=%v (want %v / %v)", ok, l, d, wantL, wantD)
+	}
+}

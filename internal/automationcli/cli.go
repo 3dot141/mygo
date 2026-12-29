@@ -35,7 +35,7 @@ const usage = `usage: mygo-automation <command> [arguments] [--session name]
 
 Run "mygo-automation skills" for the guide: commands, selectors, refs, --settle.
 
-  open [--socket path]       attach a session to an app (default: $MYGO_AUTOMATION)
+  open [--socket path] [--token t] attach a session to an app (default: $MYGO_AUTOMATION)
   close                      end the session (the app keeps running)
   windows | window <w>       list windows | pick the one commands target
   snapshot [-i] [--full] [--json]
@@ -98,7 +98,7 @@ func Commands() []string {
 func init() {
 	pointerFlags := flagSpec{"button": true, "clicks": true, "mods": true}
 	commands = map[string]*command{
-		"open":       {flags: flagSpec{"socket": true}, noSession: true, run: (*cmd).open},
+		"open":       {flags: flagSpec{"socket": true, "token": true}, noSession: true, run: (*cmd).open},
 		"close":      {noSession: true, run: (*cmd).close},
 		"windows":    {flags: flagSpec{"json": false}, run: (*cmd).windows},
 		"window":     {run: (*cmd).window},
@@ -171,6 +171,7 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer, opts Options)
 	if c.c, err = dial(c.s.Socket, deadline); err != nil {
 		return err
 	}
+	c.c.token = c.s.Token
 	defer c.c.Close()
 	return cm.run(c)
 }
@@ -247,7 +248,7 @@ func (c *cmd) ok() error {
 
 // open attaches a session to the app listening on the socket.
 func (c *cmd) open() error {
-	if err := c.a.want(0, 0, "open [--socket path] [--session name]"); err != nil {
+	if err := c.a.want(0, 0, "open [--socket path] [--token token] [--session name]"); err != nil {
 		return err
 	}
 	path := c.a.vals["socket"]
@@ -256,6 +257,10 @@ func (c *cmd) open() error {
 	}
 	if path == "" {
 		return usagef("open needs --socket <path>: the path the app's MYGO_AUTOMATION names")
+	}
+	token := strings.TrimSpace(c.a.vals["token"])
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv("MYGO_AUTOMATION_TOKEN"))
 	}
 	// A file's path is made absolute, as sessions may run elsewhere; an
 	// address (tcp:host:port) or a name in Linux's abstract namespace
@@ -280,12 +285,13 @@ func (c *cmd) open() error {
 	if err != nil {
 		return err
 	}
+	cl.token = token
 	defer cl.Close()
 	var res struct{ Windows []windowInfo }
 	if err := cl.call("windows", nil, &res); err != nil {
 		return err
 	}
-	s := &session{Socket: path, Next: 1, name: name, path: file}
+	s := &session{Socket: path, Token: token, Next: 1, name: name, path: file}
 	if old, err := loadSession(dir, name); err == nil {
 		// Opening again forgets what windows showed, and its refs go
 		// stale rather than come back for other elements.

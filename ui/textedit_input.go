@@ -681,11 +681,20 @@ func (ed *textEdit) Command(name string, run bool) bool {
 		if !editable || cb == nil {
 			return false
 		}
+		if !run {
+			if runtime.GOOS == "ios" {
+				// On iOS 16+, reading UIPasteboard.general.string before a user-authorized paste(_:)
+				// triggers the system paste permission alert or returns empty; SurfaceWindow filters
+				// "paste" via non-prompting UIPasteboard.general.hasStrings/hasURLs instead.
+				return true
+			}
+			return cb.ReadText() != "" || ed.onPaste != nil
+		}
 		s := cb.ReadText()
 		if s == "" && ed.onPaste == nil {
 			return false
 		}
-		if run && (ed.onPaste == nil || !ed.onPaste(s)) && s != "" {
+		if (ed.onPaste == nil || !ed.onPaste(s)) && s != "" {
 			ed.setComposing("")
 			// Over the selection as it is now: OnPaste may have moved it.
 			ed.editSelection(ed.clean(s), editOther)

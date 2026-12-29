@@ -159,6 +159,25 @@ func (d *Document) SetText(text Text) {
 	d.setSelection(n, n)
 }
 
+// SetTextKeepHistory replaces the text without clearing undo or redo history
+// and without pushing a new undo step, as when a live-preview renderer reveals
+// or collapses Markdown syntax around the caret. Typing coalescing is broken so
+// subsequent edits start cleanly from the updated text, and the selection is
+// clamped to the new length.
+func (d *Document) SetTextKeepHistory(text Text) {
+	d.lock()
+	defer d.unlock()
+	old := d.text.Len()
+	d.text = d.identify(text, 0, text.ParagraphCount()-1)
+	d.coalesce = false
+	d.join = false
+	d.changed(0, old, text.Len())
+	n := text.Len()
+	if d.anchor > n || d.caret > n {
+		d.setSelection(min(d.anchor, n), min(d.caret, n))
+	}
+}
+
 // Selection returns the selection: anchor is where it started, caret where
 // it ends and the caret is, equal for a caret.
 func (d *Document) Selection() (anchor, caret int) {
@@ -446,6 +465,24 @@ func (d *Document) Edit(fn func(e *Edit)) {
 	d.edit(false, fn)
 }
 
+// JoinEdit changes the document with fn, merging the change into the most
+// recent undo step when one exists (otherwise creating a new step). Useful for
+// immediate post-input transformations (such as promoting a typed token into an
+// inline chip) that should undo atomically with the edit that triggered them.
+func (d *Document) JoinEdit(fn func(e *Edit)) {
+	d.lock()
+	defer d.unlock()
+	if len(d.undo) > 0 {
+		last := &d.undo[len(d.undo)-1]
+		if !d.text.Same(last.after) {
+			last.parts = nil
+			last.start, last.oldEnd, last.newEnd = 0, last.before.Len(), d.text.Len()
+		}
+		d.join = true
+	}
+	d.edit(false, fn)
+}
+
 // clock is the time typing's steps of undo are joined by: the wall
 // clock's, or a test's.
 var clock = time.Now
@@ -557,25 +594,32 @@ func (d *Document) takeBack(redo bool) {
 	s := (*from)[n-1]
 	(*from)[n-1] = undoStep{}
 	*from = (*from)[:n-1]
+	prev := d.text
 	switch {
 	case redo:
 		d.text = s.after
-		for _, p := range s.parts {
-			d.changed(p.start, p.oldEnd, p.newEnd)
-		}
-		if s.parts == nil {
+		if !prev.Same(s.before) {
+			d.changed(0, prev.Len(), d.text.Len())
+		} else if s.parts == nil {
 			d.changed(s.start, s.oldEnd, s.newEnd)
+		} else {
+			for _, p := range s.parts {
+				d.changed(p.start, p.oldEnd, p.newEnd)
+			}
 		}
 		d.setSelection(s.selAfter[0], s.selAfter[1])
 	default:
 		// The parts taken back from the last.
 		d.text = s.before
-		for i := len(s.parts) - 1; i >= 0; i-- {
-			p := s.parts[i]
-			d.changed(p.start, p.newEnd, p.oldEnd)
-		}
-		if s.parts == nil {
+		if !prev.Same(s.after) {
+			d.changed(0, prev.Len(), d.text.Len())
+		} else if s.parts == nil {
 			d.changed(s.start, s.newEnd, s.oldEnd)
+		} else {
+			for i := len(s.parts) - 1; i >= 0; i-- {
+				p := s.parts[i]
+				d.changed(p.start, p.newEnd, p.oldEnd)
+			}
 		}
 		d.setSelection(s.selBefore[0], s.selBefore[1])
 	}

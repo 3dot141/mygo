@@ -105,6 +105,9 @@ type paintKey struct {
 type runLook struct {
 	end        int
 	color, bg  style.Color
+	border     style.Color
+	borderW    float32
+	padX       float32
 	under      bool
 	strike     bool
 	code       bool
@@ -737,6 +740,16 @@ func (ed *editor) restyle(p int, st ParagraphStyle, s string, spans []text.Span,
 				sp.PaddingX, sp.PaddingStart = min(l, r), max(l, r)-min(l, r)
 			}
 			rl.color, rl.bg, rl.under, rl.strike = os.TextColor(), os.Background(), os.Underline(), os.Strikethrough()
+			if rad := os.Radius(); rad > 0 {
+				rl.radius = rad
+			}
+			if bw := os.BorderWidth(); bw > 0 {
+				rl.borderW = bw
+			}
+			if bc := os.BorderColor(); bc.IsSet() {
+				rl.border = bc
+			}
+			rl.padX = sp.PaddingX
 			sp.End, rl.end = seg, seg
 			ns, nr = append(ns, sp), append(nr, rl)
 			start = seg

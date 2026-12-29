@@ -462,6 +462,12 @@ object HostImpl : HostCalls {
 
     override fun placeViews(c: PlaceViewsCall) { surface(c.id)?.placeViews(c.places) }
 
+    override fun placeNativeMenus(c: PlaceNativeMenusCall) {}
+
+    override fun placeNativeQuickInputs(c: PlaceNativeQuickInputsCall) {}
+
+    override fun placeNativeTabDocks(c: PlaceNativeTabDocksCall) {}
+
     override fun showWindow(c: ShowWindowCall) {
         val w = windows[c.id] ?: return
         Navigation.show(w)

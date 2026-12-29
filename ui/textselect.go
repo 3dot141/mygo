@@ -30,6 +30,15 @@ type textPoint struct {
 	at int
 }
 
+// SelectionAction is a custom action shown in the native touch edit menu
+// (such as iOS UIEditMenuInteraction) over selected text inside a
+// Selectable container.
+type SelectionAction struct {
+	ID    string
+	Label string
+	OnRun func(text string)
+}
+
 // selScope is the widget of a Selectable container, whose texts share
 // one selection, or of an Unselectable one (off), whose texts take part
 // in none around it.
@@ -61,6 +70,7 @@ type selScope struct {
 	shown    []SelectedText
 	hooked   bool
 	copyData func(parts []SelectedText) transfer.Data
+	actions  []SelectionAction
 	// made says Selectable set the container up.
 	made bool
 	// sig tells SelectedTexts and Selecting the selection changed, once
@@ -596,6 +606,26 @@ func (sc *selScope) Command(name string, run bool) bool {
 		}
 		return true
 	}
+	if strings.HasPrefix(name, "custom:") {
+		id := strings.TrimPrefix(name, "custom:")
+		if idx := strings.IndexByte(id, ':'); idx >= 0 {
+			id = id[:idx]
+		}
+		if _, _, ok := sc.bounds(); !ok {
+			return false
+		}
+		for _, act := range sc.actions {
+			if act.ID == id {
+				if run && act.OnRun != nil {
+					txt := sc.plainText(sc.parts())
+					sc.anchor = sc.caret
+					sc.sync()
+					act.OnRun(txt)
+				}
+				return true
+			}
+		}
+	}
 	return false
 }
 
@@ -859,6 +889,16 @@ func (el Element) CopyData(fn func(parts []SelectedText) transfer.Data) Element 
 	return el
 }
 
+// SelectionActions registers custom actions shown in the native touch edit
+// menu (e.g. iOS UIEditMenuInteraction) over selected text inside the
+// Selectable container.
+func (el Element) SelectionActions(actions ...SelectionAction) Element {
+	if id := el.node(); id != 0 && el.c.e.n(id).kind != kindText {
+		el.c.e.scopeOf(el, id).actions = append([]SelectionAction(nil), actions...)
+	}
+	return el
+}
+
 // SelectedTexts returns the parts of the texts that the selection of a
 // Selectable container holds, in the order they were built, or none: to
 // copy them otherwise, as a context menu's item does. It tracks the
@@ -874,6 +914,86 @@ func (el Element) SelectedTexts() []SelectedText {
 	}
 	sc.read()
 	return sc.parts()
+}
+
+// Rects returns the visible line rectangles of this selected text part, in
+// window coordinates, clipped to its scroll and overflow ancestors.
+func (s SelectedText) Rects() []Rect {
+	id := s.Element.node()
+	if id == 0 {
+		return nil
+	}
+	return s.Element.c.e.textSelectionRects(nil, id, s.Start, s.End)
+}
+
+// SelectionRects returns the visible line rectangles of the selection in a
+// Selectable container (or a Selectable text alone), in window coordinates,
+// clipped to each text's scroll and overflow ancestors, in layout order.
+// It tracks the selection, in a binding or an effect.
+func (el Element) SelectionRects() []Rect {
+	id := el.node()
+	if id == 0 {
+		return nil
+	}
+	e := el.c.e
+	if sc := e.ext[id].scoped(); sc != nil {
+		if sc.off {
+			return nil
+		}
+		sc.read()
+		var out []Rect
+		for _, p := range sc.parts() {
+			if pid := p.Element.node(); pid != 0 {
+				out = e.textSelectionRects(out, pid, p.Start, p.End)
+			}
+		}
+		return out
+	}
+	if tn, ok := e.ext[id].widgetOf().(*textNode); ok && tn.selectable {
+		a, b := tn.sel()
+		return e.textSelectionRects(nil, id, a, b)
+	}
+	return nil
+}
+
+func (e *engine) textSelectionRects(dst []Rect, id nodeID, from, to int) []Rect {
+	if id == 0 || from >= to {
+		return dst
+	}
+	n := e.n(id)
+	if n.kind != kindText || n.flags&(flagHidden|flagRemoved|flagExiting) != 0 {
+		return dst
+	}
+	r := e.absRect(id)
+	if r.W <= 0 || r.H <= 0 {
+		return dst
+	}
+	l, t, rr, _ := e.style(id).edges()
+	lay := e.shape(id, max(r.W-l-rr, 0))
+	if lay == nil {
+		return dst
+	}
+	from = max(0, from)
+	to = min(to, len(lay.Runes))
+	if from >= to {
+		return dst
+	}
+	ox, oy := r.X+l, r.Y+t
+	clip := e.clipOf(id)
+	if clip.Empty() {
+		return dst
+	}
+	for _, sr := range lay.Selection(from, to) {
+		if sr.W <= 0 || sr.H <= 0 {
+			continue
+		}
+		box := e.posedRect(id, Rect{ox + sr.X, oy + sr.Y, sr.W, sr.H})
+		box = box.Intersect(clip)
+		if !box.Empty() {
+			dst = append(dst, box)
+		}
+	}
+	return dst
 }
 
 // Selecting reports whether the pointer is selecting text of a

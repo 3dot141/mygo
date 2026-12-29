@@ -119,7 +119,10 @@ func (b *Backend) makeWindow(opts *platform.WindowOptions, h platform.WindowHand
 	if parent != nil {
 		c.Parent = parent.id
 	}
-	if opts.BackgroundColor != nil {
+	if opts.Transparent {
+		c.Background, c.HasBackground = 0, true
+		w.bg = platform.Color{}
+	} else if opts.BackgroundColor != nil {
 		c.Background, c.HasBackground = rgba(*opts.BackgroundColor), true
 		w.bg = *opts.BackgroundColor
 	}

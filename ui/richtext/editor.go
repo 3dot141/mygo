@@ -32,6 +32,9 @@ type EditorOptions struct {
 	// OnChange runs after each edit the user makes in the editor, not
 	// those the app makes through the document: the time to save it.
 	OnChange func()
+	// OnSelectionChange runs when the user moves the caret/selection
+	// (arrow keys, pointer release) or focus enters/leaves the editor.
+	OnSelectionChange func()
 	// OnLink opens the URL of a link clicked, instead of the system's
 	// browser.
 	OnLink func(url string)
@@ -311,6 +314,7 @@ func build(c *ui.Context, doc *Document, options []EditorOptions, styled bool) u
 		}
 		ed.restartBlink()
 		ed.refresh()
+		ed.selChanged()
 	})
 	if ed.opts.Menu != nil {
 		el.ContextMenu(ed.opts.Menu)
@@ -837,7 +841,8 @@ func (ed *editor) selectRange(anchor, caret int, affinity text.Affinity, reveal 
 	n := ed.text.Len()
 	anchor, caret = max(0, min(anchor, n)), max(0, min(caret, n))
 	d.lock()
-	if d.anchor != anchor || d.caret != caret {
+	changed := d.anchor != anchor || d.caret != caret
+	if changed {
 		d.anchor, d.caret = anchor, caret
 		d.typing = nil
 		d.coalesce = false
@@ -847,6 +852,15 @@ func (ed *editor) selectRange(anchor, caret int, affinity text.Affinity, reveal 
 	ed.reveal = ed.reveal || reveal
 	ed.restartBlink()
 	ed.refresh()
+	if changed && !ed.dragging {
+		ed.selChanged()
+	}
+}
+
+func (ed *editor) selChanged() {
+	if ed.opts.OnSelectionChange != nil {
+		ed.opts.OnSelectionChange()
+	}
 }
 
 // moveTo puts the caret at i, extending the selection or not.

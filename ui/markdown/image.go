@@ -193,6 +193,18 @@ func (st *viewState) images(c *ui.Context, r *blockRow) {
 					}
 					return style.Of()
 				})).Label(ref.alt)
+				if st.o.OnImage != nil && ref.dest != "" {
+					dest := ref.dest
+					img.Style(style.Cursor(style.CursorPointer)).OnClick(func() {
+						st.o.OnImage(dest)
+					})
+				}
+				if st.o.ImageMenu != nil && ref.dest != "" {
+					dest := ref.dest
+					img.ContextMenu(func(m *ui.Menu) {
+						st.o.ImageMenu(m, dest)
+					})
+				}
 				if ref.title != "" {
 					img.Tooltip(ref.title)
 				}

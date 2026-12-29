@@ -146,6 +146,7 @@ func (ed *editor) release(ev ui.PointerEvent) {
 		return
 	}
 	ed.stopDrag()
+	ed.selChanged()
 	link := ed.pressLink
 	ed.pressLink = ""
 	if link == "" || ev.Kind == ui.PointerCancel || ed.caret != ed.anchor {

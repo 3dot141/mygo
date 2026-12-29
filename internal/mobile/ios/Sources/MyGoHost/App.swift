@@ -177,6 +177,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 return
             }
             let w = UIWindow(windowScene: scene)
+            w.overrideUserInterfaceStyle = Host.shared.appearanceStyle
             let holder = UIViewController()
             let c = Navigation.shared.controller(hw)
             holder.addChild(c)
@@ -201,6 +202,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             return
         }
         let w = UIWindow(windowScene: scene)
+        w.overrideUserInterfaceStyle = Host.shared.appearanceStyle
         w.rootViewController = Host.shared.root
         w.makeKeyAndVisible()
         window = w
@@ -402,7 +404,10 @@ class HostWindow: UIView {
 
     func close() { removeFromSuperview() }
     func focus() {}
-    func setBackground(_ color: UIColor) { backgroundColor = color }
+    func setBackground(_ color: UIColor) {
+        isOpaque = color.cgColor.alpha >= 1
+        backgroundColor = color
+    }
 }
 
 extension UIColor {

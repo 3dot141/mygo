@@ -581,3 +581,44 @@ func TestSelectableCopyDataAsTheTextsGrow(t *testing.T) {
 		t.Errorf("the menu copied %q", got)
 	}
 }
+
+func TestSelectionRectsReflectExactSelectedSpans(t *testing.T) {
+	var doc Element
+	tt := NewTester(func() {
+		doc = Column().Selectable().Style(style.Width(360), style.Padding(12), style.Gap(6)).Children(func() {
+			Text("Prefix words then target phrase")
+			Text("Second short line")
+		})
+	}, 400, 140)
+	// Select only the suffix "target phrase" on line 1 and "Second" on line 2.
+	selectBetween(t, tt, "Prefix words then target phrase", 18, "Second short line", 6)
+
+	parts := doc.SelectedTexts()
+	if len(parts) != 2 {
+		t.Fatalf("selected parts = %d, want 2", len(parts))
+	}
+	firstRects := parts[0].Rects()
+	if len(firstRects) != 1 {
+		t.Fatalf("first part rects = %v, want 1 rect", firstRects)
+	}
+	firstBox := parts[0].Element.Bounds()
+	// Selected suffix starts well inside the paragraph, not at the element's left edge.
+	if firstRects[0].X <= firstBox.X+40 {
+		t.Fatalf("first rect X=%v should start past prefix (element X=%v)", firstRects[0].X, firstBox.X)
+	}
+	// Selected suffix must stay narrower than the full 336px column box.
+	if firstRects[0].W >= firstBox.W-40 {
+		t.Fatalf("first rect W=%v should match selected text width, not full box W=%v", firstRects[0].W, firstBox.W)
+	}
+
+	allRects := doc.SelectionRects()
+	if len(allRects) != 2 {
+		t.Fatalf("doc.SelectionRects() = %v, want 2 rects", allRects)
+	}
+	if allRects[0] != firstRects[0] {
+		t.Fatalf("first doc rect %v != first part rect %v", allRects[0], firstRects[0])
+	}
+	if allRects[1].Y <= allRects[0].Y {
+		t.Fatalf("second line rect Y=%v should be below first line Y=%v", allRects[1].Y, allRects[0].Y)
+	}
+}

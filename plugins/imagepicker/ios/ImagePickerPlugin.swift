@@ -4,20 +4,24 @@ import UniformTypeIdentifiers
 
 final class ImagePickerPlugin: NSObject, MyGoPlugin, PHPickerViewControllerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
     private var picking: PluginReply?
+    private var pickingKind: String = "images"
     private var capturing: PluginReply?
 
     func call(_ method: String, _ args: [String: Any], _ reply: @escaping PluginReply) {
         switch method {
         case "pick":
             picking = reply
+            let kind = args["kind"] as? String ?? "images"
+            pickingKind = kind
             var cfg = PHPickerConfiguration()
-            switch args["kind"] as? String {
+            switch kind {
             case "videos": cfg.filter = .videos
             case "any": cfg.filter = .any(of: [.images, .videos])
             default: cfg.filter = .images
             }
             let limit = args["limit"] as? Int ?? 1
             cfg.selectionLimit = limit < 0 ? 0 : limit
+            cfg.preferredAssetRepresentationMode = .current
             let vc = PHPickerViewController(configuration: cfg)
             vc.delegate = self
             PluginHost.present(vc)
@@ -36,6 +40,29 @@ final class ImagePickerPlugin: NSObject, MyGoPlugin, PHPickerViewControllerDeleg
         }
     }
 
+    private func preferredTypeIdentifier(for provider: NSItemProvider) -> String? {
+        let wantsVideo = pickingKind == "videos"
+        let hasMovie = provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
+        let hasImage = provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+        if hasMovie && (wantsVideo || !hasImage) {
+            for id in provider.registeredTypeIdentifiers {
+                if let ut = UTType(id), ut.conforms(to: .movie) {
+                    return id
+                }
+            }
+            return UTType.movie.identifier
+        }
+        if hasImage {
+            for id in provider.registeredTypeIdentifiers {
+                if let ut = UTType(id), ut.conforms(to: .image) {
+                    return id
+                }
+            }
+            return UTType.image.identifier
+        }
+        return provider.registeredTypeIdentifiers.first
+    }
+
     func picker(_ vc: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         vc.dismiss(animated: true)
         guard let reply = picking else { return }
@@ -47,12 +74,17 @@ final class ImagePickerPlugin: NSObject, MyGoPlugin, PHPickerViewControllerDeleg
         let lock = NSLock()
         for (i, r) in results.enumerated() {
             let p = r.itemProvider
-            guard let type = p.registeredTypeIdentifiers.first else { continue }
+            guard let type = preferredTypeIdentifier(for: p) else { continue }
             group.enter()
             p.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
                 defer { group.leave() }
                 guard let url else { return }
-                let to = URL(fileURLWithPath: dir).appendingPathComponent("\(i)-" + url.lastPathComponent)
+                var fileName = url.lastPathComponent
+                if (fileName as NSString).pathExtension.isEmpty,
+                   let ext = UTType(type)?.preferredFilenameExtension, !ext.isEmpty {
+                    fileName += "." + ext
+                }
+                let to = URL(fileURLWithPath: dir).appendingPathComponent("\(i)-" + fileName)
                 if (try? FileManager.default.copyItem(at: url, to: to)) != nil {
                     lock.lock()
                     paths[i] = to.path

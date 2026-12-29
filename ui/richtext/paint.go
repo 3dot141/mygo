@@ -46,13 +46,31 @@ func (ed *editor) draw(id uint64, p *ui.Painter, r ui.Rect) {
 	start := 0
 	for k := range pv.runs {
 		rl := &pv.runs[k]
-		if rl.bg.IsSet() && rl.attachment == nil {
+		hasBorder := rl.borderW > 0 && rl.border.IsSet()
+		if (rl.bg.IsSet() || hasBorder) && rl.attachment == nil {
 			for _, s := range pv.t.selection(start, rl.end) {
-				pad := float32(0)
-				if rl.code {
+				pad := rl.padX
+				if pad <= 0 && rl.code {
 					pad = 2
 				}
-				p.Fill(ui.Rect{X: x + s.X - pad, Y: y + s.Y, W: s.W + 2*pad, H: s.H}, rl.bg, rl.radius)
+				box := ui.Rect{X: x + s.X - pad, Y: y + s.Y, W: s.W + 2*pad, H: s.H}
+				if rl.radius > 0 || rl.padX > 0 {
+					pillH := lk.size * 1.36
+					if pillH < box.H {
+						box.Y += (box.H - pillH) / 2
+						box.H = pillH
+					}
+				}
+				rad := rl.radius
+				if rad > box.H/2 {
+					rad = box.H / 2
+				}
+				if rl.bg.IsSet() {
+					p.Fill(box, rl.bg, rad)
+				}
+				if hasBorder {
+					p.Border(box, rl.border, rl.borderW, rad)
+				}
 			}
 		}
 		start = rl.end

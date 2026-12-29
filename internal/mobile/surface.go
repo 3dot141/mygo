@@ -50,10 +50,17 @@ type surface struct {
 	textSent wire.SetTextInput
 	// textSerial counts the inputs that took the keyboard.
 	textSerial int
-	marked     string
-	access     *platform.AccessTree
-	accessOn   bool
+	marked                string
+	access                *platform.AccessTree
+	accessOn              bool
+	nativeMenuHandler     func(anchorID, itemID int)
+	quickInputSubmit      func(anchorID int, text string)
+	quickInputOpen        func(anchorID int)
+	quickInputExpanded    func(anchorID int, expanded bool)
+	tabDockSelect         func(anchorID, index int)
 }
+
+var nativeMenusSupported = runtime.GOOS == "ios"
 
 // renewsOnResize tells that the content makes its GPU renderer's surface
 // anew on the native surface as its size changes, on Android, as
@@ -309,8 +316,8 @@ func (s *surface) PictureInPictureRestored(player uintptr) {
 	s.w.b.call(&wire.PictureInPictureRestored{Player: int(player)}, nil)
 }
 
-func (s *surface) ShowEditMenu(x, y float64, actions []string) {
-	s.w.b.call(&wire.ShowMenu{ID: s.w.id, X: x, Y: y, Actions: actions}, nil)
+func (s *surface) ShowEditMenu(x, y float64, actions []string, text string) {
+	s.w.b.call(&wire.ShowMenu{ID: s.w.id, X: x, Y: y, Actions: actions, Text: text}, nil)
 }
 
 func (s *surface) HideEditMenu() { s.w.b.call(&wire.HideMenu{ID: s.w.id}, nil) }
@@ -412,6 +419,159 @@ func (s *surface) PlaceWebViews(views []platform.WebViewPlacement) {
 // FirstFrame tells the host that there's something to show: Android holds its
 // splash until then, rather than showing a surface with nothing on it.
 func (s *surface) FirstFrame() { s.w.b.call(&wire.FirstFrame{ID: s.w.id}, nil) }
+
+// NativeMenuSupported reports whether the mobile host renders native UIMenu
+// buttons over the surface (iOS UIKit).
+func (s *surface) NativeMenuSupported() bool { return nativeMenusSupported }
+
+// SetNativeMenuHandler registers the callback invoked when the user chooses an
+// item from a native pull-down menu button.
+func (s *surface) SetNativeMenuHandler(fn func(anchorID, itemID int)) {
+	s.nativeMenuHandler = fn
+}
+
+// PlaceNativeMenus sends the active native menu button placements and trees to
+// the mobile host.
+func (s *surface) PlaceNativeMenus(places []platform.NativeMenuPlacement) {
+	var w wire.Writer
+	encodeNativeMenus(&w, places)
+	s.w.b.call(&wire.PlaceNativeMenus{ID: s.w.id, Menus: w.Buf}, nil)
+}
+
+func (s *surface) NativeQuickInputSupported() bool { return nativeMenusSupported }
+
+func (s *surface) SetNativeQuickInputHandlers(
+	onSubmit func(anchorID int, text string),
+	onOpen func(anchorID int),
+	onExpanded func(anchorID int, expanded bool),
+) {
+	s.quickInputSubmit = onSubmit
+	s.quickInputOpen = onOpen
+	s.quickInputExpanded = onExpanded
+}
+
+func (s *surface) PlaceNativeQuickInputs(places []platform.NativeQuickInputPlacement) {
+	var w wire.Writer
+	encodeNativeQuickInputs(&w, places)
+	s.w.b.call(&wire.PlaceNativeQuickInputs{ID: s.w.id, Inputs: w.Buf}, nil)
+}
+
+func (s *surface) NativeTabDockSupported() bool { return nativeMenusSupported }
+
+func (s *surface) SetNativeTabDockHandler(onSelect func(anchorID, index int)) {
+	s.tabDockSelect = onSelect
+}
+
+func (s *surface) PlaceNativeTabDocks(places []platform.NativeTabDockPlacement) {
+	var w wire.Writer
+	encodeNativeTabDocks(&w, places)
+	s.w.b.call(&wire.PlaceNativeTabDocks{ID: s.w.id, Docks: w.Buf}, nil)
+}
+
+func encodeNativeTabDocks(w *wire.Writer, places []platform.NativeTabDockPlacement) {
+	w.Int(len(places))
+	for _, p := range places {
+		w.Int(p.AnchorID)
+		for _, r := range []platform.RectF{p.Frame, p.Clip} {
+			w.Float(r.X)
+			w.Float(r.Y)
+			w.Float(r.W)
+			w.Float(r.H)
+		}
+		w.Int(len(p.Covers))
+		for _, r := range p.Covers {
+			w.Float(r.X)
+			w.Float(r.Y)
+			w.Float(r.W)
+			w.Float(r.H)
+		}
+		w.Int(len(p.Items))
+		for _, it := range p.Items {
+			w.String(it.Symbol)
+			w.String(it.Label)
+			w.Int(it.Badge)
+			w.Bool(it.Active)
+		}
+	}
+}
+
+func encodeNativeQuickInputs(w *wire.Writer, places []platform.NativeQuickInputPlacement) {
+	w.Int(len(places))
+	for _, p := range places {
+		w.Int(p.AnchorID)
+		for _, r := range []platform.RectF{p.Frame, p.Clip} {
+			w.Float(r.X)
+			w.Float(r.Y)
+			w.Float(r.W)
+			w.Float(r.H)
+		}
+		w.Int(len(p.Covers))
+		for _, r := range p.Covers {
+			w.Float(r.X)
+			w.Float(r.Y)
+			w.Float(r.W)
+			w.Float(r.H)
+		}
+		w.String(p.Symbol)
+		w.String(p.Label)
+		w.String(p.Placeholder)
+		w.Bool(p.ActionOnly)
+	}
+}
+
+func encodeNativeMenus(w *wire.Writer, places []platform.NativeMenuPlacement) {
+	w.Int(len(places))
+	for _, p := range places {
+		w.Int(p.AnchorID)
+		for _, r := range []platform.RectF{p.Frame, p.Clip} {
+			w.Float(r.X)
+			w.Float(r.Y)
+			w.Float(r.W)
+			w.Float(r.H)
+		}
+		w.Int(len(p.Covers))
+		for _, r := range p.Covers {
+			w.Float(r.X)
+			w.Float(r.Y)
+			w.Float(r.W)
+			w.Float(r.H)
+		}
+		w.Float(p.Radius)
+		w.Int(int(p.Appearance))
+		w.String(p.Label)
+		w.String(p.Symbol)
+		w.Bytes(p.IconPNG)
+		w.Int(p.MenuRev)
+		encodeNativeMenuNodes(w, p.Items)
+	}
+}
+
+func encodeNativeMenuNodes(w *wire.Writer, nodes []platform.NativeMenuNode) {
+	w.Int(len(nodes))
+	for _, n := range nodes {
+		w.Int(n.ID)
+		w.Int(int(n.Kind))
+		w.String(n.Label)
+		w.String(n.Subtitle)
+		w.String(n.Symbol)
+		w.Bytes(n.IconPNG)
+		flags := 0
+		if n.Checked {
+			flags |= 1 << 0
+		}
+		if n.Disabled {
+			flags |= 1 << 1
+		}
+		if n.Danger {
+			flags |= 1 << 2
+		}
+		if n.KeepOpen {
+			flags |= 1 << 3
+		}
+		w.Int(flags)
+		encodeNativeMenuNodes(w, n.Children)
+	}
+}
 
 // touch turns a finger, a pen or a mouse into pointer events: the first
 // finger is the pointer, a second pinches, and a tap soon after another
@@ -776,6 +936,36 @@ func (b *Backend) handleSurface(op uint64, r *wire.Reader, w *wire.Writer) bool 
 		e.Decode(r)
 		if s := sf(e.ID); s != nil {
 			s.send(platform.SurfaceEvent{Kind: platform.WebViewPress, X: e.X, Y: e.Y})
+		}
+	case wire.EventNativeMenuPicked:
+		var e wire.NativeMenuPickedEvent
+		e.Decode(r)
+		if s := sf(e.ID); s != nil && s.nativeMenuHandler != nil {
+			s.nativeMenuHandler(e.Anchor, e.Item)
+		}
+	case wire.EventNativeQuickInputSubmit:
+		var e wire.NativeQuickInputSubmitEvent
+		e.Decode(r)
+		if s := sf(e.ID); s != nil && s.quickInputSubmit != nil {
+			s.quickInputSubmit(e.Anchor, e.Text)
+		}
+	case wire.EventNativeQuickInputOpen:
+		var e wire.NativeQuickInputOpenEvent
+		e.Decode(r)
+		if s := sf(e.ID); s != nil && s.quickInputOpen != nil {
+			s.quickInputOpen(e.Anchor)
+		}
+	case wire.EventNativeQuickInputExpanded:
+		var e wire.NativeQuickInputExpandedEvent
+		e.Decode(r)
+		if s := sf(e.ID); s != nil && s.quickInputExpanded != nil {
+			s.quickInputExpanded(e.Anchor, e.Expanded)
+		}
+	case wire.EventNativeTabDockSelect:
+		var e wire.NativeTabDockSelectEvent
+		e.Decode(r)
+		if s := sf(e.ID); s != nil && s.tabDockSelect != nil {
+			s.tabDockSelect(e.Anchor, e.Index)
 		}
 	case wire.EventTextReplace, wire.EventTextMark, wire.EventTextUnmark, wire.EventTextDelete, wire.EventTextSelect,
 		wire.EventTextCommand, wire.EventTextState, wire.EventTextRange, wire.EventTextBounds, wire.EventTextIndexAt, wire.EventTextInputEnded:

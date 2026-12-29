@@ -5,8 +5,11 @@ package automation
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"runtime"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -14,62 +17,148 @@ import (
 	"github.com/egoist/mygo/internal/surface"
 )
 
+var (
+	defaultApp = newApp()
+	quitHooked sync.Once
+)
+
+// Available reports whether UI automation is compiled into this build.
+func Available() bool { return true }
+
+// Start begins listening on path (Unix socket, Android @abstract, or tcp:addr).
+// If token is non-empty, every JSON request must carry the matching "token" field.
+// Calling Start while already listening cleanly replaces the previous listener.
+func Start(path, token string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", errors.New("automation listen path is empty")
+	}
+	return defaultApp.start(path, strings.TrimSpace(token))
+}
+
+// Stop closes the active automation listener and disconnects any active clients.
+func Stop() error {
+	return defaultApp.stop()
+}
+
+// Status reports whether the automation listener is active and its bound address.
+func Status() (running bool, addr string) {
+	return defaultApp.status()
+}
+
 // init arranges for the content of every native UI window to come to the
 // plugin as it attaches, and defers opening MYGO_AUTOMATION until the app is
 // ready.
 func init() {
-	if runtime.GOOS == "android" {
-		// Android's host sets the environment after this package's init, as
-		// the library has to load to run anything: the variable shows by the
-		// time the app is ready, before any window opens.
-		a := newApp()
-		surface.Automate = a.attached
-		mygo.App.WhenReady(func() {
-			close(a.ready)
-			if path := os.Getenv("MYGO_AUTOMATION"); path != "" {
-				a.listen(path)
-			}
-		})
-		return
-	}
-	path := os.Getenv("MYGO_AUTOMATION")
-	if path == "" {
-		return
-	}
-	a := newApp()
 	// Setting a function pointer has no side effects. Keep it available before
-	// OnReady and WhenReady callbacks can create windows. The target stays in
-	// a.targets until the listener starts below.
-	surface.Automate = a.attached
+	// OnReady and WhenReady callbacks can create windows so Start can be called
+	// at any point during the app's lifetime (not only via MYGO_AUTOMATION).
+	surface.Automate = defaultApp.attached
 	mygo.App.WhenReady(func() {
-		if a.listen(path) {
-			close(a.ready)
+		defaultApp.markReady()
+		if path := os.Getenv("MYGO_AUTOMATION"); path != "" {
+			if _, err := Start(path, os.Getenv("MYGO_AUTOMATION_TOKEN")); err != nil {
+				fmt.Fprintln(os.Stderr, "mygo: automation:", err)
+			}
 		}
 	})
+	_ = runtime.GOOS
 }
 
 func newApp() *app {
-	return &app{ready: make(chan struct{}), targets: map[*mygo.Window]target{}}
+	return &app{
+		ready:   make(chan struct{}),
+		targets: map[*mygo.Window]target{},
+		conns:   map[net.Conn]struct{}{},
+	}
 }
 
-// listen serves requests on the socket at path, and reports whether it can.
+func (a *app) markReady() {
+	a.readyOnce.Do(func() { close(a.ready) })
+}
+
 func (a *app) listen(path string) bool {
-	l, err := listen(path)
-	if err != nil {
+	if _, err := a.start(path, ""); err != nil {
 		fmt.Fprintln(os.Stderr, "mygo: automation:", err)
 		return false
 	}
-	mygo.App.OnQuit(func() { l.Close() })
-	go serve(l, a)
 	return true
+}
+
+func (a *app) start(path, token string) (string, error) {
+	// Stop any prior listener first so rebinding the same port or socket succeeds.
+	_ = a.stop()
+	l, err := listen(path)
+	if err != nil {
+		return "", err
+	}
+	bound := path
+	if strings.HasPrefix(path, "tcp:") {
+		bound = "tcp:" + l.Addr().String()
+	}
+	a.mu.Lock()
+	a.listener = l
+	a.addr = bound
+	a.token = token
+	a.mu.Unlock()
+	quitHooked.Do(func() {
+		mygo.App.OnQuit(func() { _ = a.stop() })
+	})
+	go serveAuth(l, a, token, a.trackConn)
+	return bound, nil
+}
+
+func (a *app) stop() error {
+	a.mu.Lock()
+	l := a.listener
+	a.listener = nil
+	a.addr = ""
+	a.token = ""
+	active := make([]net.Conn, 0, len(a.conns))
+	for c := range a.conns {
+		active = append(active, c)
+		delete(a.conns, c)
+	}
+	a.mu.Unlock()
+	var firstErr error
+	if l != nil {
+		firstErr = l.Close()
+	}
+	for _, c := range active {
+		_ = c.Close()
+	}
+	return firstErr
+}
+
+func (a *app) status() (bool, string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.listener != nil, a.addr
+}
+
+func (a *app) trackConn(c net.Conn, add bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if add {
+		a.conns[c] = struct{}{}
+	} else {
+		delete(a.conns, c)
+	}
 }
 
 // app drives the running app's windows.
 type app struct {
 	// ready is closed once the app has launched: requests wait for it.
-	ready chan struct{}
+	ready     chan struct{}
+	readyOnce sync.Once
 	// targets are the windows of native UI, by window. Main thread only.
 	targets map[*mygo.Window]target
+
+	mu       sync.Mutex
+	listener net.Listener
+	addr     string
+	token    string
+	conns    map[net.Conn]struct{}
 }
 
 // target is a window of native UI: its connection to its content, and

@@ -12,9 +12,10 @@ import (
 // client sends requests to an app's socket, one at a time, as
 // docs/plugins/automation.md describes.
 type client struct {
-	conn net.Conn
-	r    *bufio.Reader
-	n    int
+	conn  net.Conn
+	r     *bufio.Reader
+	n     int
+	token string
 }
 
 // dial connects to the socket at path, or to the address after tcp:, as
@@ -62,7 +63,11 @@ func (c *client) call(method string, params any, result any) error {
 // callRaw sends a request and returns its result as the app wrote it.
 func (c *client) callRaw(method string, params any) (json.RawMessage, error) {
 	c.n++
-	line, err := json.Marshal(map[string]any{"id": c.n, "method": method, "params": params})
+	req := map[string]any{"id": c.n, "method": method, "params": params}
+	if c.token != "" {
+		req["token"] = c.token
+	}
+	line, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}

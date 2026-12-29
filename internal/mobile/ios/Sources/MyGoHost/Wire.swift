@@ -884,6 +884,36 @@ public struct PopupMenuCall {
     }
 }
 
+public struct PlaceNativeMenusCall {
+    public var id: Int = 0
+    public var menus: [UInt8] = []
+    public init() {}
+    init(_ r: inout WireReader) {
+        id = r.int()
+        menus = r.bytes()
+    }
+}
+
+public struct PlaceNativeQuickInputsCall {
+    public var id: Int = 0
+    public var inputs: [UInt8] = []
+    public init() {}
+    init(_ r: inout WireReader) {
+        id = r.int()
+        inputs = r.bytes()
+    }
+}
+
+public struct PlaceNativeTabDocksCall {
+    public var id: Int = 0
+    public var docks: [UInt8] = []
+    public init() {}
+    init(_ r: inout WireReader) {
+        id = r.int()
+        docks = r.bytes()
+    }
+}
+
 public struct SetBarItemsCall {
     public var id: Int = 0
     public var titles: [String] = []
@@ -1053,12 +1083,14 @@ public struct ShowMenuCall {
     public var x: Double = 0
     public var y: Double = 0
     public var actions: [String] = []
+    public var text: String = ""
     public init() {}
     init(_ r: inout WireReader) {
         id = r.int()
         x = r.float()
         y = r.float()
         actions = r.strings()
+        text = r.string()
     }
 }
 
@@ -1506,6 +1538,12 @@ public protocol HostCalls: AnyObject {
     func setClipboardImage(_ c: SetClipboardImageCall)
     /// the system's menu at a point of the window: Items are encoded by Go (encodeMenu); MenuPicked answers with the item's ID, 0 when dismissed
     func popupMenu(_ c: PopupMenuCall)
+    /// native pull-down menu buttons placed over a surface (iOS UIButton + UIMenu); Menus are encoded by Go (encodeNativeMenus)
+    func placeNativeMenus(_ c: PlaceNativeMenusCall)
+    /// native Liquid Glass expandable quick-input buttons placed over a surface (iOS UIGlassEffect + UITextField)
+    func placeNativeQuickInputs(_ c: PlaceNativeQuickInputsCall)
+    /// native Liquid Glass floating tab bar capsules placed over a surface (iOS 26+ UIGlassEffect)
+    func placeNativeTabDocks(_ c: PlaceNativeTabDocksCall)
     /// the buttons at the end of the window's navigation bar; BarItemClicked tells which: titles, symbols and icons by index
     func setBarItems(_ c: SetBarItemsCall)
     /// a call of a plugin's native code: Args and PluginResult's Result are JSON
@@ -1526,7 +1564,7 @@ public protocol HostCalls: AnyObject {
     /// the tree of accessible elements changed; Focus names the one with the focus
     func accessibilityChanged(_ c: AccessibilityChangedCall)
     func announce(_ c: AnnounceCall)
-    /// the system's edit menu at a point, with the actions given (cut, copy, paste, selectAll); TextCommand answers
+    /// the system's edit menu at a point, with the actions given (cut, copy, paste, selectAll, or custom:<id>:<label>) and the selected plain text when any; TextCommand answers
     func showMenu(_ c: ShowMenuCall)
     /// takes the edit menu of ShowMenu away
     func hideMenu(_ c: HideMenuCall)
@@ -1773,99 +1811,108 @@ public func dispatchCall(_ h: HostCalls, _ buf: UnsafeRawBufferPointer) -> [UInt
         h.popupMenu(PopupMenuCall(&r))
         return nil
     case 67:
-        h.setBarItems(SetBarItemsCall(&r))
+        h.placeNativeMenus(PlaceNativeMenusCall(&r))
         return nil
     case 68:
-        h.pluginCall(PluginCallCall(&r))
+        h.placeNativeQuickInputs(PlaceNativeQuickInputsCall(&r))
         return nil
     case 69:
+        h.placeNativeTabDocks(PlaceNativeTabDocksCall(&r))
+        return nil
+    case 70:
+        h.setBarItems(SetBarItemsCall(&r))
+        return nil
+    case 71:
+        h.pluginCall(PluginCallCall(&r))
+        return nil
+    case 72:
         h.audioOpen(AudioOpenCall(&r)).encode(&w)
         return w.buf
-    case 70:
+    case 73:
         h.audioWrite(AudioWriteCall(&r)).encode(&w)
         return w.buf
-    case 71:
+    case 74:
         h.audioClose().encode(&w)
         return w.buf
-    case 72:
+    case 75:
         h.haptic(HapticCall(&r))
         return nil
-    case 73:
+    case 76:
         h.requestFrame(RequestFrameCall(&r))
         return nil
-    case 74:
+    case 77:
         h.setTextInput(SetTextInputCall(&r))
         return nil
-    case 75:
+    case 78:
         h.setCursor(SetCursorCall(&r))
         return nil
-    case 76:
+    case 79:
         h.accessibilityChanged(AccessibilityChangedCall(&r))
         return nil
-    case 77:
+    case 80:
         h.announce(AnnounceCall(&r))
         return nil
-    case 78:
+    case 81:
         h.showMenu(ShowMenuCall(&r))
         return nil
-    case 79:
+    case 82:
         h.hideMenu(HideMenuCall(&r))
         return nil
-    case 80:
+    case 83:
         h.setBackAvailable(SetBackAvailableCall(&r))
         return nil
-    case 81:
+    case 84:
         h.showMagnifier(ShowMagnifierCall(&r))
         return nil
-    case 82:
+    case 85:
         h.hideMagnifier(HideMagnifierCall(&r))
         return nil
-    case 83:
+    case 86:
         h.textMetrics(TextMetricsCall(&r)).encode(&w)
         return w.buf
-    case 84:
+    case 87:
         h.measureText(MeasureTextCall(&r)).encode(&w)
         return w.buf
-    case 85:
+    case 88:
         h.textAdvances(TextAdvancesCall(&r)).encode(&w)
         return w.buf
-    case 86:
+    case 89:
         h.measureTextRun(MeasureTextRunCall(&r)).encode(&w)
         return w.buf
-    case 87:
+    case 90:
         h.drawText(DrawTextCall(&r)).encode(&w)
         return w.buf
-    case 88:
+    case 91:
         h.registerFont(RegisterFontCall(&r)).encode(&w)
         return w.buf
-    case 89:
+    case 92:
         h.setFrameRate(SetFrameRateCall(&r))
         return nil
-    case 90:
+    case 93:
         h.setTabTitle(SetTabTitleCall(&r))
         return nil
-    case 91:
+    case 94:
         h.presentSheet(PresentSheetCall(&r))
         return nil
-    case 92:
+    case 95:
         h.dismissSheet(DismissSheetCall(&r))
         return nil
-    case 93:
+    case 96:
         h.setSheetDetent(SetSheetDetentCall(&r))
         return nil
-    case 94:
+    case 97:
         h.setTitleScroll(SetTitleScrollCall(&r))
         return nil
-    case 95:
+    case 98:
         h.pictureInPicture(PictureInPictureCall(&r))
         return nil
-    case 96:
+    case 99:
         h.releasePictureInPicture(ReleasePictureInPictureCall(&r)).encode(&w)
         return w.buf
-    case 97:
+    case 100:
         h.togglePictureInPicture(TogglePictureInPictureCall(&r))
         return nil
-    case 98:
+    case 101:
         h.pictureInPictureRestored(PictureInPictureRestoredCall(&r))
         return nil
     default:
@@ -2441,6 +2488,50 @@ public enum Event {
         w.uvarint(69)
         w.int(id)
         w.string(key)
+        return w.buf
+    }
+    /// an item of a native pull-down menu button was chosen on the host
+    public static func nativeMenuPicked(id: Int, anchor: Int, item: Int) -> [UInt8] {
+        var w = WireWriter()
+        w.uvarint(70)
+        w.int(id)
+        w.int(anchor)
+        w.int(item)
+        return w.buf
+    }
+    /// text was submitted from a native Liquid Glass quick-input capsule
+    public static func nativeQuickInputSubmit(id: Int, anchor: Int, text: String) -> [UInt8] {
+        var w = WireWriter()
+        w.uvarint(71)
+        w.int(id)
+        w.int(anchor)
+        w.string(text)
+        return w.buf
+    }
+    /// a native Liquid Glass quick-input button was long-pressed to open directly
+    public static func nativeQuickInputOpen(id: Int, anchor: Int) -> [UInt8] {
+        var w = WireWriter()
+        w.uvarint(72)
+        w.int(id)
+        w.int(anchor)
+        return w.buf
+    }
+    /// a native Liquid Glass quick-input expanded or collapsed
+    public static func nativeQuickInputExpanded(id: Int, anchor: Int, expanded: Bool) -> [UInt8] {
+        var w = WireWriter()
+        w.uvarint(73)
+        w.int(id)
+        w.int(anchor)
+        w.bool(expanded)
+        return w.buf
+    }
+    /// a tab in a native Liquid Glass tab dock was selected by tap or scrub
+    public static func nativeTabDockSelect(id: Int, anchor: Int, index: Int) -> [UInt8] {
+        var w = WireWriter()
+        w.uvarint(74)
+        w.int(id)
+        w.int(anchor)
+        w.int(index)
         return w.buf
     }
 }

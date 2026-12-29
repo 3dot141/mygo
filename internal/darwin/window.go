@@ -483,10 +483,11 @@ func (w *window) fillWindow(content NSRect, radius int) {
 	}
 
 	w.createContent(content)
+	send(w.win, "setContentView:", uintptr(w.view))
 	if w.surface != nil {
+		send(w.win, "setInitialFirstResponder:", uintptr(w.surface.view))
 		send(w.win, "makeFirstResponder:", uintptr(w.surface.view))
 	}
-	send(w.win, "setContentView:", uintptr(w.view))
 	// Before the material: the glass clears the color roundContent moves.
 	w.roundContent(radius)
 	if o.Vibrancy != "" {
@@ -1195,12 +1196,13 @@ func (w *window) Show() {
 		send(w.parent.win, "beginSheet:completionHandler:", uintptr(w.win), 0)
 		return
 	}
+	w.ensureSurfaceFirstResponder()
 	w.showAboveParent(true)
 	if w.opts.Panel {
 		w.takeKeyWithoutActivating()
 		return
 	}
-	send(w.b.app, "activateIgnoringOtherApps:", 1)
+	w.b.activateApp()
 }
 
 // A window modal to a flyout (modalToFlyout) is no sheet of it, which
@@ -1591,6 +1593,20 @@ func (w *window) takeKeyWithoutActivating() {
 	})
 }
 
+// ensureSurfaceFirstResponder ensures a native UI window's surface view is
+// the first responder when nothing inside it (such as an embedded web view)
+// already holds it, so windowDidBecomeKey delivers SurfaceFocus and keys
+// reach the surface without requiring an initial click.
+func (w *window) ensureSurfaceFirstResponder() {
+	if w.surface == nil || w.host != nil || w.closed {
+		return
+	}
+	fr := send(w.win, "firstResponder")
+	if fr == 0 || fr == w.win {
+		send(w.win, "makeFirstResponder:", uintptr(w.surface.view))
+	}
+}
+
 func (w *window) Focus() {
 	if w.host != nil {
 		if !w.closed {
@@ -1606,12 +1622,13 @@ func (w *window) Focus() {
 		return
 	}
 	w.hiddenWithParent, w.hidMiniaturized = false, false
+	w.ensureSurfaceFirstResponder()
 	send(w.win, "makeKeyAndOrderFront:", 0)
 	if w.opts.Panel {
 		w.takeKeyWithoutActivating()
 		return
 	}
-	send(w.b.app, "activateIgnoringOtherApps:", 1)
+	w.b.activateApp()
 }
 
 func (w *window) Blur() { send(w.win, "orderBack:", 0) }

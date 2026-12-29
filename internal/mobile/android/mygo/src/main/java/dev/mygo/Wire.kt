@@ -902,6 +902,36 @@ class PopupMenuCall(
     }
 }
 
+class PlaceNativeMenusCall(
+    @JvmField var id: Long = 0L,
+    @JvmField var menus: ByteArray = ByteArray(0),
+) {
+    constructor(r: WireReader) : this() {
+        id = r.int()
+        menus = r.bytes()
+    }
+}
+
+class PlaceNativeQuickInputsCall(
+    @JvmField var id: Long = 0L,
+    @JvmField var inputs: ByteArray = ByteArray(0),
+) {
+    constructor(r: WireReader) : this() {
+        id = r.int()
+        inputs = r.bytes()
+    }
+}
+
+class PlaceNativeTabDocksCall(
+    @JvmField var id: Long = 0L,
+    @JvmField var docks: ByteArray = ByteArray(0),
+) {
+    constructor(r: WireReader) : this() {
+        id = r.int()
+        docks = r.bytes()
+    }
+}
+
 class SetBarItemsCall(
     @JvmField var id: Long = 0L,
     @JvmField var titles: List<String> = emptyList(),
@@ -1070,12 +1100,14 @@ class ShowMenuCall(
     @JvmField var x: Double = 0.0,
     @JvmField var y: Double = 0.0,
     @JvmField var actions: List<String> = emptyList(),
+    @JvmField var text: String = "",
 ) {
     constructor(r: WireReader) : this() {
         id = r.int()
         x = r.float()
         y = r.float()
         actions = r.strings()
+        text = r.string()
     }
 }
 
@@ -1522,6 +1554,12 @@ interface HostCalls {
     fun setClipboardImage(c: SetClipboardImageCall)
     /** the system's menu at a point of the window: Items are encoded by Go (encodeMenu); MenuPicked answers with the item's ID, 0 when dismissed */
     fun popupMenu(c: PopupMenuCall)
+    /** native pull-down menu buttons placed over a surface (iOS UIButton + UIMenu); Menus are encoded by Go (encodeNativeMenus) */
+    fun placeNativeMenus(c: PlaceNativeMenusCall)
+    /** native Liquid Glass expandable quick-input buttons placed over a surface (iOS UIGlassEffect + UITextField) */
+    fun placeNativeQuickInputs(c: PlaceNativeQuickInputsCall)
+    /** native Liquid Glass floating tab bar capsules placed over a surface (iOS 26+ UIGlassEffect) */
+    fun placeNativeTabDocks(c: PlaceNativeTabDocksCall)
     /** the buttons at the end of the window's navigation bar; BarItemClicked tells which: titles, symbols and icons by index */
     fun setBarItems(c: SetBarItemsCall)
     /** a call of a plugin's native code: Args and PluginResult's Result are JSON */
@@ -1542,7 +1580,7 @@ interface HostCalls {
     /** the tree of accessible elements changed; Focus names the one with the focus */
     fun accessibilityChanged(c: AccessibilityChangedCall)
     fun announce(c: AnnounceCall)
-    /** the system's edit menu at a point, with the actions given (cut, copy, paste, selectAll); TextCommand answers */
+    /** the system's edit menu at a point, with the actions given (cut, copy, paste, selectAll, or custom:<id>:<label>) and the selected plain text when any; TextCommand answers */
     fun showMenu(c: ShowMenuCall)
     /** takes the edit menu of ShowMenu away */
     fun hideMenu(c: HideMenuCall)
@@ -1656,38 +1694,41 @@ fun dispatchCall(h: HostCalls, buf: ByteArray): ByteArray? {
         64 -> { h.clipboardImage().encode(w); return w.toByteArray() }
         65 -> h.setClipboardImage(SetClipboardImageCall(r))
         66 -> h.popupMenu(PopupMenuCall(r))
-        67 -> h.setBarItems(SetBarItemsCall(r))
-        68 -> h.pluginCall(PluginCallCall(r))
-        69 -> { h.audioOpen(AudioOpenCall(r)).encode(w); return w.toByteArray() }
-        70 -> { h.audioWrite(AudioWriteCall(r)).encode(w); return w.toByteArray() }
-        71 -> { h.audioClose().encode(w); return w.toByteArray() }
-        72 -> h.haptic(HapticCall(r))
-        73 -> h.requestFrame(RequestFrameCall(r))
-        74 -> h.setTextInput(SetTextInputCall(r))
-        75 -> h.setCursor(SetCursorCall(r))
-        76 -> h.accessibilityChanged(AccessibilityChangedCall(r))
-        77 -> h.announce(AnnounceCall(r))
-        78 -> h.showMenu(ShowMenuCall(r))
-        79 -> h.hideMenu(HideMenuCall(r))
-        80 -> h.setBackAvailable(SetBackAvailableCall(r))
-        81 -> h.showMagnifier(ShowMagnifierCall(r))
-        82 -> h.hideMagnifier(HideMagnifierCall(r))
-        83 -> { h.textMetrics(TextMetricsCall(r)).encode(w); return w.toByteArray() }
-        84 -> { h.measureText(MeasureTextCall(r)).encode(w); return w.toByteArray() }
-        85 -> { h.textAdvances(TextAdvancesCall(r)).encode(w); return w.toByteArray() }
-        86 -> { h.measureTextRun(MeasureTextRunCall(r)).encode(w); return w.toByteArray() }
-        87 -> { h.drawText(DrawTextCall(r)).encode(w); return w.toByteArray() }
-        88 -> { h.registerFont(RegisterFontCall(r)).encode(w); return w.toByteArray() }
-        89 -> h.setFrameRate(SetFrameRateCall(r))
-        90 -> h.setTabTitle(SetTabTitleCall(r))
-        91 -> h.presentSheet(PresentSheetCall(r))
-        92 -> h.dismissSheet(DismissSheetCall(r))
-        93 -> h.setSheetDetent(SetSheetDetentCall(r))
-        94 -> h.setTitleScroll(SetTitleScrollCall(r))
-        95 -> h.pictureInPicture(PictureInPictureCall(r))
-        96 -> { h.releasePictureInPicture(ReleasePictureInPictureCall(r)).encode(w); return w.toByteArray() }
-        97 -> h.togglePictureInPicture(TogglePictureInPictureCall(r))
-        98 -> h.pictureInPictureRestored(PictureInPictureRestoredCall(r))
+        67 -> h.placeNativeMenus(PlaceNativeMenusCall(r))
+        68 -> h.placeNativeQuickInputs(PlaceNativeQuickInputsCall(r))
+        69 -> h.placeNativeTabDocks(PlaceNativeTabDocksCall(r))
+        70 -> h.setBarItems(SetBarItemsCall(r))
+        71 -> h.pluginCall(PluginCallCall(r))
+        72 -> { h.audioOpen(AudioOpenCall(r)).encode(w); return w.toByteArray() }
+        73 -> { h.audioWrite(AudioWriteCall(r)).encode(w); return w.toByteArray() }
+        74 -> { h.audioClose().encode(w); return w.toByteArray() }
+        75 -> h.haptic(HapticCall(r))
+        76 -> h.requestFrame(RequestFrameCall(r))
+        77 -> h.setTextInput(SetTextInputCall(r))
+        78 -> h.setCursor(SetCursorCall(r))
+        79 -> h.accessibilityChanged(AccessibilityChangedCall(r))
+        80 -> h.announce(AnnounceCall(r))
+        81 -> h.showMenu(ShowMenuCall(r))
+        82 -> h.hideMenu(HideMenuCall(r))
+        83 -> h.setBackAvailable(SetBackAvailableCall(r))
+        84 -> h.showMagnifier(ShowMagnifierCall(r))
+        85 -> h.hideMagnifier(HideMagnifierCall(r))
+        86 -> { h.textMetrics(TextMetricsCall(r)).encode(w); return w.toByteArray() }
+        87 -> { h.measureText(MeasureTextCall(r)).encode(w); return w.toByteArray() }
+        88 -> { h.textAdvances(TextAdvancesCall(r)).encode(w); return w.toByteArray() }
+        89 -> { h.measureTextRun(MeasureTextRunCall(r)).encode(w); return w.toByteArray() }
+        90 -> { h.drawText(DrawTextCall(r)).encode(w); return w.toByteArray() }
+        91 -> { h.registerFont(RegisterFontCall(r)).encode(w); return w.toByteArray() }
+        92 -> h.setFrameRate(SetFrameRateCall(r))
+        93 -> h.setTabTitle(SetTabTitleCall(r))
+        94 -> h.presentSheet(PresentSheetCall(r))
+        95 -> h.dismissSheet(DismissSheetCall(r))
+        96 -> h.setSheetDetent(SetSheetDetentCall(r))
+        97 -> h.setTitleScroll(SetTitleScrollCall(r))
+        98 -> h.pictureInPicture(PictureInPictureCall(r))
+        99 -> { h.releasePictureInPicture(ReleasePictureInPictureCall(r)).encode(w); return w.toByteArray() }
+        100 -> h.togglePictureInPicture(TogglePictureInPictureCall(r))
+        101 -> h.pictureInPictureRestored(PictureInPictureRestoredCall(r))
     }
     return null
 }
@@ -2260,6 +2301,50 @@ object Event {
         w.uvarint(69)
         w.int(id)
         w.string(key)
+        return w.toByteArray()
+    }
+    /** an item of a native pull-down menu button was chosen on the host */
+    @JvmStatic fun nativeMenuPicked(id: Long, anchor: Long, item: Long): ByteArray {
+        val w = WireWriter()
+        w.uvarint(70)
+        w.int(id)
+        w.int(anchor)
+        w.int(item)
+        return w.toByteArray()
+    }
+    /** text was submitted from a native Liquid Glass quick-input capsule */
+    @JvmStatic fun nativeQuickInputSubmit(id: Long, anchor: Long, text: String): ByteArray {
+        val w = WireWriter()
+        w.uvarint(71)
+        w.int(id)
+        w.int(anchor)
+        w.string(text)
+        return w.toByteArray()
+    }
+    /** a native Liquid Glass quick-input button was long-pressed to open directly */
+    @JvmStatic fun nativeQuickInputOpen(id: Long, anchor: Long): ByteArray {
+        val w = WireWriter()
+        w.uvarint(72)
+        w.int(id)
+        w.int(anchor)
+        return w.toByteArray()
+    }
+    /** a native Liquid Glass quick-input expanded or collapsed */
+    @JvmStatic fun nativeQuickInputExpanded(id: Long, anchor: Long, expanded: Boolean): ByteArray {
+        val w = WireWriter()
+        w.uvarint(73)
+        w.int(id)
+        w.int(anchor)
+        w.bool(expanded)
+        return w.toByteArray()
+    }
+    /** a tab in a native Liquid Glass tab dock was selected by tap or scrub */
+    @JvmStatic fun nativeTabDockSelect(id: Long, anchor: Long, index: Long): ByteArray {
+        val w = WireWriter()
+        w.uvarint(74)
+        w.int(id)
+        w.int(anchor)
+        w.int(index)
         return w.toByteArray()
     }
 }

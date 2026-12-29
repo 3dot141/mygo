@@ -21,6 +21,11 @@ type Reveal struct {
 	// Fade is how long text takes to fade in: 300 ms when zero, none when
 	// negative, nor when the desktop asks for less motion.
 	Fade time.Duration
+	// ShowInitial shows text already present on the view's first update
+	// at once, without pacing or fading it in; only text arriving afterward
+	// is revealed. Useful when a streaming view may remount (switching tabs,
+	// virtual-list recycling) without replaying text already shown.
+	ShowInitial bool
 }
 
 // RevealUnit is what Reveal shows at a time.
@@ -55,7 +60,9 @@ type revealState struct {
 	// revealing tells a stream being revealed, or done with text left to
 	// reveal.
 	revealing bool
-	src       string
+	// seen tells that the view has run its first update (for Reveal.ShowInitial).
+	seen  bool
+	src   string
 	shown     int
 	carry     float64
 	last      time.Time
@@ -77,11 +84,15 @@ func (rs *revealState) step(now time.Time, src string, streaming bool, r *Reveal
 	if r == nil {
 		r = &DefaultReveal
 	}
+	first := !rs.seen
+	rs.seen = true
 	// Text a stream left to reveal still comes in once it is done; other
-	// text a finished view is given shows at once, as does an edit.
+	// text a finished view is given shows at once, as does an edit. With
+	// ShowInitial, text already present on the first update shows at once
+	// too, so remounting a streaming view does not replay it.
 	pending := rs.revealing && rs.shown < len(rs.src) && !edited
 	rs.src = src
-	if !streaming && !pending || r.Unit == AtOnce || edited {
+	if !streaming && !pending || r.Unit == AtOnce || edited || (first && r.ShowInitial) {
 		rs.shown, rs.last, rs.revealing = len(src), now, streaming
 		return rs.shown, false
 	}

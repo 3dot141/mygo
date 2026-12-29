@@ -58,6 +58,31 @@ func (e *engine) editor() textEditor {
 	return ed
 }
 
+// commitFocusedComposition commits any active IME marked text on id without
+// moving focus, so a click handler (such as a mobile Send button) sees the
+// full committed text before focus leaves the input.
+func (e *engine) commitFocusedComposition(id nodeID) {
+	if id == 0 || e.n(id).flags&flagRemoved != 0 {
+		return
+	}
+	x := e.ext[id]
+	if x == nil {
+		return
+	}
+	switch ed := x.widget.(type) {
+	case *clientEditor:
+		if c := ed.client(); c != nil {
+			if _, marked := c.MarkedRange(); marked {
+				ed.UnmarkText()
+			}
+		}
+	case *textEdit:
+		if ed.composing != "" {
+			ed.UnmarkText()
+		}
+	}
+}
+
 // updateTextInput tells the input method where the focused editor is:
 // nowhere while the window does not have the keyboard.
 func (e *engine) updateTextInput() {

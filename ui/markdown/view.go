@@ -57,6 +57,10 @@ type Options struct {
 	// A link it leaves empty keeps the view's menu, as do links to
 	// #a-heading and a link whose destination is still coming.
 	LinkMenu func(m *ui.Menu, url string)
+	// OnImage, when set, handles a primary click on an inline Markdown image.
+	OnImage func(url string)
+	// ImageMenu, when set, builds the right-click context menu of an inline Markdown image.
+	ImageMenu func(m *ui.Menu, url string)
 	// Preview, when set, returns what shows while the pointer rests on a
 	// link to dest, a mention's or a reference's included: a function
 	// filling the tip, as ui.TooltipBase's does, or nil for the theme's
@@ -585,12 +589,33 @@ func (st *viewState) keyOf(i int) blockKey {
 	return k
 }
 
+// isCommentOnlyHTML reports whether raw holds nothing but HTML comments.
+func isCommentOnlyHTML(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	for s != "" {
+		if !strings.HasPrefix(s, "<!--") {
+			return false
+		}
+		end := strings.Index(s[4:], "-->")
+		if end < 0 {
+			return false
+		}
+		s = strings.TrimSpace(s[4+end+3:])
+	}
+	return true
+}
+
 // shows reports whether block j shows where it is: footnotes show at the
-// end, an alert's marker and front matter not at all.
+// end, an alert's marker, pure HTML comments and front matter not at all.
 func (st *viewState) shows(j int) bool {
 	b := st.doc.Block(j)
 	switch {
 	case b.Kind == parser.FootnoteDefinition:
+		return false
+	case b.Kind == parser.HTMLBlock && isCommentOnlyHTML(st.doc.Lines(j)):
 		return false
 	case b.Kind == parser.Frontmatter:
 		// Shown only by EnableFrontmatter's block, or Block.

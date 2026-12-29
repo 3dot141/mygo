@@ -105,7 +105,7 @@ const (
 	swipeProjection = 0.12
 	// refreshPull is how far a finger pulls content past its top, as it
 	// shows, to refresh; refreshing, the content rests that far down.
-	refreshPull = 60
+	refreshPull = 48
 )
 
 // touchExt is what an element does with fingers beyond the pointer's
@@ -291,6 +291,10 @@ type touchPan struct {
 	// lifted says it long-pressed what drags a value (Element.Drag): its
 	// moves drag it as the pointer's do.
 	lifted bool
+	// dragged says the finger committed to dragging the element it pressed
+	// (DragAxis / Draggable / OnPointer) and keeps delivering its moves there
+	// rather than re-running scroll-axis disambiguation mid-drag.
+	dragged bool
 	// aimX and aimY are how far from the finger what it took is.
 	aimX, aimY float32
 	samples    [touchHistory]touchSample
@@ -420,7 +424,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			f.hideEditMenu()
 			return true
 		}
-		f.textDown()
+		f.textDown(x, y)
 		f.catchBounces()
 		if f.fl.on {
 			// A finger stops content flinging, and taps nothing.
@@ -451,7 +455,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			f.dragHandle(x, y)
 			return true
 		}
-		if t.lifted {
+		if t.lifted || t.dragged {
 			return false
 		}
 		if t.swallow {
@@ -517,9 +521,11 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 					f.cancelPress()
 				}
 				f.pressOn(d)
+				t.dragged = true
 				return false
 			}
 			if f.dragsPress(axis) {
+				t.dragged = true
 				return false
 			}
 			t.panning = true
@@ -553,7 +559,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			return true
 		}
 		was := *t
-		t.down, t.waiting, t.holds, t.lifted = false, false, 0, false
+		t.down, t.waiting, t.holds, t.lifted, t.dragged = false, false, 0, false, false
 		f.stopTimers()
 		f.releaseCaught(&was)
 		if was.lifted {
@@ -582,13 +588,17 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 		if was.waiting {
 			// A tap quicker than the delay: it presses, and lets go.
 			f.pressNow()
-			f.e.schedule(0, f.textTapped)
+			if f.tx.tapTarget != 0 {
+				f.e.schedule(0, f.textTapped)
+			}
 			return false
 		}
 		if !was.panning {
 			// A tap, which the window takes: then the text it placed the
 			// caret of shows its handle.
-			f.e.schedule(0, f.textTapped)
+			if f.tx.tapTarget != 0 {
+				f.e.schedule(0, f.textTapped)
+			}
 			return false
 		}
 		t.lift(f.now(), ev.TouchTime, x, y)
@@ -666,15 +676,37 @@ var pressableOffsets = func() [16][2]float32 {
 // presses is, within touchReach: nothing when something under it does.
 func (f *fingers) nearestPressable(x, y float32) (dx, dy float32) {
 	e := f.e
-	takes := func(px, py float32) bool {
+	takes := func(px, py float32) nodeID {
 		id := e.hit(Point{px, py})
-		return id != 0 && e.n(id).flags&flagDisabled == 0 && e.n(id).flags&(flagClickable|flagFocusable|flagTextInput) != 0
+		if id == 0 || e.n(id).flags&flagDisabled != 0 {
+			return 0
+		}
+		fl := e.n(id).flags
+		if fl&(flagClickable|flagTextInput) != 0 {
+			return id
+		}
+		// Non-tab-stop focus containers (such as Router's page container with
+		// TabStop(false)) cover the whole screen and must not disable touchReach
+		// aiming for nearby buttons.
+		if fl&flagFocusable != 0 {
+			if xe := e.ext[id]; xe == nil || !xe.noTab {
+				return id
+			}
+		}
+		return 0
 	}
-	if takes(x, y) || f.overScroller(x, y) {
+	if takes(x, y) != 0 || f.overScroller(x, y) {
 		return 0, 0
 	}
 	for _, o := range pressableOffsets {
-		if takes(x+o[0], y+o[1]) {
+		if id := takes(x+o[0], y+o[1]); id != 0 {
+			r := e.absRect(id)
+			ix, iy := min(float32(4), r.W/4), min(float32(4), r.H/4)
+			tx := min(max(x, r.X+ix), r.X+r.W-ix)
+			ty := min(max(y, r.Y+iy), r.Y+r.H-iy)
+			if takes(tx, ty) == id {
+				return tx - x, ty - y
+			}
 			return o[0], o[1]
 		}
 	}
@@ -703,6 +735,7 @@ func (f *fingers) stopHold() {
 func (f *fingers) cancel() {
 	was := f.t
 	f.t = touchPan{}
+	f.tx.tapTarget = 0
 	f.stopTimers()
 	if was.edge {
 		f.giveUpSwipe()
@@ -1805,31 +1838,61 @@ func (f *fingers) paint(p *Painter, id nodeID, box Rect) {
 		return
 	}
 	alpha := min(pulled/refreshPull, 1)
-	cx, cy := box.X+box.W/2, box.Y+pulled/2
+	topInset := float32(0)
+	if xe := f.e.ext[id]; xe != nil && xe.bars != nil && xe.bars.inset.Top > 0 {
+		topInset = xe.bars.inset.Top
+	}
+	offsetY := pulled * 0.5
+	if pulled > refreshPull {
+		offsetY = refreshPull*0.5 + (pulled-refreshPull)*0.25
+	}
+	cx, cy := box.X+box.W/2, box.Y+topInset+offsetY
 	if overscrollKind == overscrollStretch {
 		// Android's comes down over the content, on a disc.
-		cy = box.Y + min(pulled, refreshPull*1.5) - 20
+		cy = box.Y + topInset + min(pulled, refreshPull*1.5) - 20
 		p.Shadow(Rect{cx - 18, cy - 18, 36, 36}, 18, 0, 1, 4, 0, style.RGBA(0, 0, 0, 0.25*alpha))
 		p.Fill(Rect{cx - 18, cy - 18, 36, 36}, p.e.theme.Surface, 18)
 	}
-	// Spokes, as UIActivityIndicatorView's: the brightest turns while it
-	// spins, and they come one by one as the finger pulls.
-	const spokes = 8
+	// 12 rounded-pill spokes matching native iOS UIActivityIndicatorView.
+	// Drawn with Painter.Transform + rounded Fill capsules because Painter.Line
+	// only supports axis-aligned horizontal/vertical strokes.
+	const spokes = 12
+	progress := min(max((pulled-6)/(refreshPull-6), 0), 1)
 	lead := 0
 	if spinning {
-		lead = int(f.now().UnixMilli()/100) % spokes
+		lead = int(f.now().UnixMilli()/75) % spokes
 	}
+	scale := float32(1)
+	if !spinning {
+		scale = 0.8 + 0.2*progress
+	}
+	spokeW := float32(2.0) * scale
+	rInner := float32(4.6) * scale
+	rOuter := float32(10.0) * scale
+	spokeRect := Rect{-spokeW / 2, -rOuter, spokeW, rOuter - rInner}
+	spokeRadius := spokeW / 2
 	c := p.e.theme.TextMuted
 	for i := range spokes {
-		a := alpha
+		var a float32
 		if spinning {
-			a = 1 - float32((lead-i+spokes)%spokes)/spokes*0.85
-		} else if float32(i)/spokes > pulled/refreshPull {
-			continue
+			a = 0.92 - float32((lead-i+spokes)%spokes)/spokes*0.74
+		} else {
+			if progress <= 0 {
+				continue
+			}
+			// Reveal spokes progressively clockwise as the user pulls down.
+			threshold := float32(i) / spokes
+			if progress < threshold {
+				continue
+			}
+			a = min((progress-threshold)*spokes, 1) * (0.25 + 0.65*alpha)
 		}
-		sin, cos := math.Sincos(float64(i)*2*math.Pi/spokes - math.Pi/2)
+		angle := float64(i) * 2 * math.Pi / spokes
+		sin, cos := math.Sincos(angle)
 		s, co := float32(sin), float32(cos)
-		p.Line(cx+co*5, cy+s*5, cx+co*10, cy+s*10, 2.5, c.Alpha(a))
+		p.Transform(Matrix{A: co, B: s, C: -s, D: co, X: cx, Y: cy}, func() {
+			p.Fill(spokeRect, c.Alpha(a), spokeRadius)
+		})
 	}
 }
 

@@ -475,7 +475,17 @@ func (a appController) SetActivationPolicy(p string) {
 	}
 }
 
-func (a appController) Activate()                               { send(a.b.app, "activateIgnoringOtherApps:", 1) }
+// activateApp brings the app to the foreground on macOS, including when
+// triggered from a non-activating panel or global hotkey on macOS 14+.
+func (b *Backend) activateApp() {
+	const activateAllWindowsAndIgnoringOtherApps = (1 << 0) | (1 << 1)
+	if cur := send(class("NSRunningApplication"), "currentApplication"); cur != 0 {
+		send(cur, "activateWithOptions:", activateAllWindowsAndIgnoringOtherApps)
+	}
+	send(b.app, "activateIgnoringOtherApps:", 1)
+}
+
+func (a appController) Activate()                               { a.b.activateApp() }
 func (a appController) AllowForeground()                        {}
 func (a appController) WithActivationToken(_ string, fn func()) { fn() }
 func (a appController) Hide()                                   { send(a.b.app, "hide:", 0) }

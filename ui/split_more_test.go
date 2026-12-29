@@ -347,3 +347,46 @@ func TestSplitSizeSetByCodeInFixedParent(t *testing.T) {
 		})
 	}
 }
+
+// TestSplitDividerColorAndInset checks that DividerColor overrides the
+// hover/drag line color and DividerInset trims the gap divider line along
+// the cross axis, and that releasing a drag off-grip clears the line.
+func TestSplitDividerColorAndInset(t *testing.T) {
+	size := NewSignal[float32](120)
+	want := style.Hex("#AA5522")
+	tt := splitTester(Split, size, "left", "right", false, 400, 200, func(sp *SplitElement) {
+		sp.Gap(8).DividerColor(want).DividerInset(30, 20)
+	})
+	bg := tt.Image().RGBAAt(124, 100)
+
+	// Hover the gap center: line uses DividerColor inside [30, 180) and stays blank in insets.
+	tt.MoveTo(Point{124, 100})
+	tt.Frame()
+	if got := tt.Image().RGBAAt(124, 100); got.R != want.R || got.G != want.G || got.B != want.B {
+		t.Fatalf("hovered gap line at y=100: got %v, want %v", got, want)
+	}
+	if got := tt.Image().RGBAAt(124, 10); got != bg {
+		t.Errorf("top inset at y=10 should remain unpainted (%v), got %v", bg, got)
+	}
+	if got := tt.Image().RGBAAt(124, 190); got != bg {
+		t.Errorf("bottom inset at y=190 should remain unpainted (%v), got %v", bg, got)
+	}
+
+	// Move away: line clears cleanly.
+	tt.MoveTo(Point{10, 10})
+	tt.Frame()
+	if got := tt.Image().RGBAAt(124, 100); got != bg {
+		t.Errorf("unhovered gap line at y=100 should clear back to %v, got %v", bg, got)
+	}
+
+	// Drag to a clamped edge and release outside the grip: line must clear cleanly.
+	tt.MoveTo(Point{124, 100})
+	tt.Press(Point{124, 100}, 0)
+	tt.MoveTo(Point{395, 100})
+	tt.Release(Point{395, 100})
+	tt.Frame()
+	divCenter := int(size.Peek() + 4)
+	if got := tt.Image().RGBAAt(divCenter, 100); got != bg {
+		t.Errorf("after drag release off-grip at x=%d, line should clear back to %v, got %v", divCenter, bg, got)
+	}
+}

@@ -17,6 +17,7 @@ import (
 // as the last snapshot or diff showed them, with their refs.
 type session struct {
 	Socket string `json:"socket"`
+	Token  string `json:"token,omitempty"`
 	// Window is the window commands target unless they name one, 0 for
 	// the focused window.
 	Window int `json:"window,omitempty"`

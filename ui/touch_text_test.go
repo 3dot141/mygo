@@ -261,6 +261,66 @@ func TestTouchHoldSelectsWord(t *testing.T) {
 		if !tt.Command("copy") || tt.Clipboard() != "beta" {
 			t.Errorf("%s: held on beta, copied %q", name, tt.Clipboard())
 		}
+		// Dragging the end handle across "gamma" expands the selection with native handles & magnifier.
+		f := tt.e.touch.(*fingers)
+		_, _, end, _, ok := f.handles()
+		if !ok {
+			t.Fatalf("%s: expected read-only selection handles to show", name)
+		}
+		from := Point{float32(end.X), float32(end.Y + end.H)}
+		to := Point{r.X + r.W - 2, from.Y}
+		tt.FingerDown(from)
+		tt.FingerMove(Point{(from.X + to.X) / 2, from.Y})
+		tt.FingerMove(to)
+		if _, ok := tt.Magnifier(); !ok {
+			t.Errorf("%s: expected magnifier while dragging read-only handle", name)
+		}
+		tt.FingerUp(to)
+		tt.Frame()
+		if !tt.Command("copy") || !strings.Contains(tt.Clipboard(), "gamma") {
+			t.Errorf("%s: dragged end handle over gamma, copied %q", name, tt.Clipboard())
+		}
 		tt.Close()
+	}
+}
+
+func TestTouchSelectionActionsMenuPayload(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	var picked string
+	tt := NewTester(func() {
+		ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Start)).Children(func() {
+			Column().Selectable().SelectionActions(
+				SelectionAction{ID: "addToChat", Label: "Add to chat", OnRun: func(s string) { picked = s }},
+				SelectionAction{ID: "askAside", Label: "Side chats", OnRun: func(string) {}},
+			).Children(func() {
+				Text("alpha beta gamma")
+			})
+			Box().Style(style.Height(1200), style.NoShrink(true))
+		})
+	}, 390, 760)
+	defer tt.Close()
+	tt.Frame()
+	r := box(t, tt, "alpha beta gamma")
+	at := Point{r.X + r.W/2, r.Y + r.H/2}
+	tt.FingerDown(at)
+	tt.Advance(600 * time.Millisecond)
+	tt.FingerUp(at)
+	tt.Frame()
+
+	menu, _ := tt.EditMenu()
+	if !slices.Contains(menu, "copy") {
+		t.Fatalf("expected copy in edit menu, got %q", menu)
+	}
+	if slices.Contains(menu, "selectAll") {
+		t.Fatalf("expected selectAll omitted when custom SelectionActions are present, got %q", menu)
+	}
+	if !slices.Contains(menu, "custom:addToChat:Add to chat") || !slices.Contains(menu, "custom:askAside:Side chats") {
+		t.Fatalf("expected custom actions in edit menu, got %q", menu)
+	}
+	if got := tt.EditMenuText(); got != "beta" {
+		t.Fatalf("EditMenuText() = %q, want %q", got, "beta")
+	}
+	if !tt.Command("custom:addToChat") || picked != "beta" {
+		t.Fatalf("custom:addToChat picked %q, want %q", picked, "beta")
 	}
 }

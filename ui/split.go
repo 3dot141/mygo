@@ -63,6 +63,9 @@ type splitState struct {
 	second                bool
 	gap                   float32
 	gapSet                bool
+	lineColor             style.Color
+	lineInsetStart        float32
+	lineInsetEnd          float32
 	collapsed             bool
 	lim                   SplitLimits
 	reset                 float32
@@ -194,6 +197,24 @@ func (sp *SplitElement) Limits(l SplitLimits) *SplitElement {
 	return sp
 }
 
+// DividerColor overrides the color of the divider line shown while hovered or
+// dragged. Leaving it unset uses style.Palette.Accent.
+func (sp *SplitElement) DividerColor(c style.Color) *SplitElement {
+	sp.s.lineColor = c
+	sp.s.e.mark(sp.s.div, dirtyPaint)
+	sp.s.e.mark(sp.s.box, dirtyPaint)
+	return sp
+}
+
+// DividerInset trims the gap divider line inward from the start and end of the
+// cross axis, in DIPs (for example, to keep the line below a title bar).
+func (sp *SplitElement) DividerInset(start, end float32) *SplitElement {
+	sp.s.lineInsetStart = max(start, 0)
+	sp.s.lineInsetEnd = max(end, 0)
+	sp.s.e.mark(sp.s.box, dirtyPaint)
+	return sp
+}
+
 func split(c *Context, size *Signal[float32], first, second func(), vertical, percent bool) *SplitElement {
 	e := c.e
 	dir := style.Horizontal
@@ -211,11 +232,17 @@ func split(c *Context, size *Signal[float32], first, second func(), vertical, pe
 			// panes where there is none.
 			d, b := e.absRect(s.div), e.absRect(s.box)
 			d.X, d.Y = r.X+d.X-b.X, r.Y+d.Y-b.Y
-			line := Rect{d.X + (d.W-1)/2, d.Y, 1, d.H}
+			var line Rect
 			if vertical {
-				line = Rect{d.X, d.Y + (d.H-1)/2, d.W, 1}
+				w := max(d.W-s.lineInsetStart-s.lineInsetEnd, 0)
+				line = Rect{d.X + s.lineInsetStart, d.Y + (d.H-1)/2, w, 1}
+			} else {
+				h := max(d.H-s.lineInsetStart-s.lineInsetEnd, 0)
+				line = Rect{d.X + (d.W-1)/2, d.Y + s.lineInsetStart, 1, h}
 			}
-			p.Fill(line, style.Palette.Accent, 0)
+			if line.W > 0 && line.H > 0 {
+				p.Fill(line, s.activeLineColor(), 0)
+			}
 		}
 	})
 	el.Children(func() {
@@ -243,7 +270,7 @@ func split(c *Context, size *Signal[float32], first, second func(), vertical, pe
 			if !s.gapSet {
 				c := style.Palette.Border
 				if s.lineShown() {
-					c = style.Palette.Accent
+					c = s.activeLineColor()
 				}
 				p.Fill(r, c, 0)
 			}
@@ -282,6 +309,13 @@ func (s *splitState) access(n *platform.AccessNode) {
 // lineShown reports whether the divider of a split with a gap shows its
 // line: while the pointer holds or rests on it.
 func (s *splitState) lineShown() bool { return s.dragging || s.hovered.Peek() }
+
+func (s *splitState) activeLineColor() style.Color {
+	if s.lineColor.IsSet() {
+		return s.lineColor
+	}
+	return style.Palette.Accent
+}
 
 // limits returns the split's limits with the pane its size measures
 // first.
@@ -474,6 +508,7 @@ func (s *splitState) pointer(ev PointerEvent) {
 		}
 		s.dragFrom, s.dragPointer, s.dragging = s.shown(), along, true
 		e.mark(s.div, dirtyPaint)
+		e.mark(s.box, dirtyPaint)
 	case PointerMove:
 		if s.dragging {
 			d := along - s.dragPointer
@@ -486,6 +521,7 @@ func (s *splitState) pointer(ev PointerEvent) {
 	case PointerRelease, PointerCancel:
 		s.dragging = false
 		e.mark(s.div, dirtyPaint)
+		e.mark(s.box, dirtyPaint)
 	}
 }
 

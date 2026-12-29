@@ -89,3 +89,63 @@ func TestDocumentInsertTextCRLF(t *testing.T) {
 		t.Fatalf("caret at %d, want 7", c)
 	}
 }
+
+// TestDocumentSetTextKeepHistoryAndJoinEdit checks that view-level transforms
+// preserve undo/redo history and JoinEdit merges into the preceding step.
+func TestDocumentSetTextKeepHistoryAndJoinEdit(t *testing.T) {
+	d := NewDocument(Text{})
+	d.InsertText("**hi** ")
+	if !d.CanUndo() {
+		t.Fatal("expected CanUndo after InsertText")
+	}
+	// Simulate live-preview collapsing "**hi** " -> bold "hi" + " " without wiping history.
+	collapsed := TextOf(Paragraph{Runs: []Run{
+		{Text: "hi", Attributes: Attributes{Weight: 700}},
+		{Text: " "},
+	}})
+	d.SetTextKeepHistory(collapsed)
+	d.SetSelection(3, 3)
+	if !d.CanUndo() {
+		t.Fatal("SetTextKeepHistory must preserve undo history")
+	}
+	// Next edit starts a clean step against the collapsed text.
+	d.InsertText("ok")
+	if got := d.Text().String(); got != "hi ok" {
+		t.Fatalf("after InsertText got %q, want %q", got, "hi ok")
+	}
+	d.Undo()
+	if got := d.Text().String(); got != "hi " {
+		t.Fatalf("after 1st Undo got %q, want %q", got, "hi ")
+	}
+	d.Undo()
+	if got := d.Text().String(); got != "" {
+		t.Fatalf("after 2nd Undo got %q, want empty", got)
+	}
+	if !d.CanRedo() {
+		t.Fatal("expected CanRedo after Undo")
+	}
+	d.Redo()
+	if got := d.Text().String(); got != "**hi** " {
+		t.Fatalf("after 1st Redo got %q, want %q", got, "**hi** ")
+	}
+	d.Redo()
+	if got := d.Text().String(); got != "hi ok" {
+		t.Fatalf("after 2nd Redo got %q, want %q", got, "hi ok")
+	}
+
+	// JoinEdit merges chip promotion into the typing step so a single Undo reverts both.
+	d2 := NewDocument(Text{})
+	d2.InsertText("@Bot ")
+	d2.JoinEdit(func(e *Edit) {
+		e.ReplaceString(0, 4, string(ObjectReplacement), Attributes{})
+		e.Select(2, 2)
+	})
+	d2.Undo()
+	if got := d2.Text().String(); got != "" {
+		t.Fatalf("JoinEdit single Undo got %q, want empty", got)
+	}
+	d2.Redo()
+	if got := d2.Text().String(); got != string(ObjectReplacement)+" " {
+		t.Fatalf("JoinEdit single Redo got %q, want replacement+space", got)
+	}
+}

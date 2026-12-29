@@ -173,6 +173,35 @@ func TestTouchDraggableAxisInScroll(t *testing.T) {
 	tt.FingerUp(Point{40, 51})
 }
 
+// Once a finger commits to a horizontal Draggable over a vertical ScrollView,
+// curving diagonally mid-drag keeps dragging instead of canceling and scrolling.
+func TestTouchDraggableStaysLockedWhenCurving(t *testing.T) {
+	var sv Element
+	off := NewSignal(Point{})
+	tt := NewTester(func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draggable(off, DraggableOptions{Axis: style.Horizontal}).Children(func() {
+			sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				Box().Style(style.Height(1000), style.NoShrink(true))
+			})
+		})
+	}, 200, 200)
+	tt.FingerDown(Point{160, 80})
+	tt.Advance(12 * time.Millisecond)
+	tt.FingerMove(Point{145, 84})
+	tt.Advance(12 * time.Millisecond)
+	tt.FingerMove(Point{130, 88}) // past pagingSlop with >2:1 ratio -> commits drag
+	tt.Advance(12 * time.Millisecond)
+	tt.FingerMove(Point{110, 98})
+	tt.Advance(12 * time.Millisecond)
+	tt.FingerMove(Point{90, 120}) // dx=-70, dy=40 (<2:1) mid-drag -> must NOT cancel
+	tt.Advance(12 * time.Millisecond)
+	tt.FingerMove(Point{60, 130})
+	if y, _ := scrollOf(tt, sv); y != 0 || off.Peek().X > -80 {
+		t.Errorf("mid-drag curve canceled drag: off=%v scrollY=%v", off.Peek(), y)
+	}
+	tt.FingerUp(Point{60, 130})
+}
+
 // A finger drags a Draggable around what clicks inside it, which it then
 // does not click.
 func TestTouchDraggableAroundClickable(t *testing.T) {

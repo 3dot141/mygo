@@ -180,6 +180,120 @@ type GlassSurface interface {
 	PlaceGlass(places []GlassPlacement)
 }
 
+// NativeMenuAppearance controls how a native pull-down menu anchor renders
+// on platforms that support native menu buttons (iOS UIButton + UIMenu).
+type NativeMenuAppearance int
+
+const (
+	// NativeMenuOverlay places a transparent native UIButton over Go-painted
+	// content so UIKit handles touch and native UIMenu presentation directly.
+	NativeMenuOverlay NativeMenuAppearance = iota
+	// NativeMenuGlassCircle renders a native circular glass button (iOS 26
+	// Liquid Glass .glass() capsule that morphs directly into the UIMenu).
+	NativeMenuGlassCircle
+	// NativeMenuGlassPill renders a native capsule pill glass button.
+	NativeMenuGlassPill
+)
+
+// NativeMenuNodeKind identifies one element inside a native menu tree.
+type NativeMenuNodeKind int
+
+const (
+	NativeMenuAction NativeMenuNodeKind = iota
+	NativeMenuSubmenu
+	NativeMenuSection
+	NativeMenuSeparator
+)
+
+// NativeMenuNode is one node in a hierarchical native menu tree.
+type NativeMenuNode struct {
+	ID       int
+	Kind     NativeMenuNodeKind
+	Label    string
+	Subtitle string
+	Symbol   string
+	IconPNG  []byte
+	Checked  bool
+	Disabled bool
+	Danger   bool
+	KeepOpen bool
+	Children []NativeMenuNode
+}
+
+// NativeMenuPlacement describes one native menu button placed over a surface.
+type NativeMenuPlacement struct {
+	AnchorID   int
+	Frame      RectF
+	Clip       RectF
+	Covers     []RectF
+	Radius     float64
+	Appearance NativeMenuAppearance
+	Label      string
+	Symbol     string
+	IconPNG    []byte
+	MenuRev    int
+	Items      []NativeMenuNode
+}
+
+// NativeMenuSurface is a Surface that mounts native pull-down menu buttons
+// over its content (iOS UIButton with showsMenuAsPrimaryAction + UIMenu).
+type NativeMenuSurface interface {
+	NativeMenuSupported() bool
+	PlaceNativeMenus(places []NativeMenuPlacement)
+	SetNativeMenuHandler(fn func(anchorID, itemID int))
+}
+
+// NativeQuickInputPlacement describes one floating native Liquid Glass button
+// that morphs into an expanded native UITextField glass capsule on tap (iOS 26+ UIGlassEffect).
+type NativeQuickInputPlacement struct {
+	AnchorID    int
+	Frame       RectF
+	Clip        RectF
+	Covers      []RectF
+	Symbol      string
+	Label       string
+	Placeholder string
+	ActionOnly  bool
+}
+
+// NativeQuickInputSurface is a Surface that mounts native Liquid Glass
+// expandable quick-input pills above its content (iOS UIGlassEffect + UITextField).
+type NativeQuickInputSurface interface {
+	NativeQuickInputSupported() bool
+	PlaceNativeQuickInputs(places []NativeQuickInputPlacement)
+	SetNativeQuickInputHandlers(
+		onSubmit func(anchorID int, text string),
+		onOpen func(anchorID int),
+		onExpanded func(anchorID int, expanded bool),
+	)
+}
+
+// NativeTabDockItem describes one tab inside a floating iOS 26+ Liquid Glass tab dock.
+type NativeTabDockItem struct {
+	Symbol string
+	Label  string
+	Badge  int
+	Active bool
+}
+
+// NativeTabDockPlacement describes one floating native Liquid Glass tab bar capsule
+// rendered above the GPU surface (iOS UIGlassEffect + interactive droplet lens).
+type NativeTabDockPlacement struct {
+	AnchorID int
+	Frame    RectF
+	Clip     RectF
+	Covers   []RectF
+	Items    []NativeTabDockItem
+}
+
+// NativeTabDockSurface is a Surface that mounts native Liquid Glass floating
+// tab bar capsules above its content (iOS 26+ UIGlassEffect).
+type NativeTabDockSurface interface {
+	NativeTabDockSupported() bool
+	PlaceNativeTabDocks(places []NativeTabDockPlacement)
+	SetNativeTabDockHandler(onSelect func(anchorID, index int))
+}
+
 // MaterialSurface is a Surface whose window can show a material
 // (vibrancy) behind the content, wherever its frames are transparent.
 type MaterialSurface interface {
@@ -269,9 +383,11 @@ type TouchSurface interface {
 	// Haptic plays a haptic (DeviceBackend.Haptic).
 	Haptic(kind string)
 	// ShowEditMenu shows the system's menu of the editing commands named, of
-	// "cut", "copy", "paste" and "selectAll", at a point in DIPs; they come as
+	// "cut", "copy", "paste", "selectAll" or "custom:<id>:<label>", at a point
+	// in DIPs, along with the currently selected plain text when any (used on
+	// iOS for Look Up / Translate / Search Web / Share); they come as
 	// SurfaceCommand.
-	ShowEditMenu(x, y float64, actions []string)
+	ShowEditMenu(x, y float64, actions []string, text string)
 	// HideEditMenu takes the menu of ShowEditMenu away, as what it was
 	// for loses the focus or a finger lands elsewhere.
 	HideEditMenu()

@@ -6,7 +6,7 @@
 import UIKit
 import QuartzCore
 
-final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate, UIScribbleInteractionDelegate, UIGestureRecognizerDelegate {
+final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate, UIScribbleInteractionDelegate, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
     private var link: CADisplayLink?
     private var frameWanted = false
     private var idleTicks = 0
@@ -238,16 +238,59 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     /// What holds them, below the layer Go's renderer adds to this view's.
     private lazy var underlay: UIView = {
         let v = UIView(frame: bounds)
+        v.isOpaque = false
+        v.backgroundColor = .clear
         v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         v.layer.zPosition = -1
         insertSubview(v, at: 0)
         return v
     }()
 
+    /// Native pull-down UIButton + UIMenu anchors placed above Go's Metal layer.
+    private lazy var menuOverlay: NativeMenuOverlayView = {
+        let v = NativeMenuOverlayView(frame: bounds)
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        v.layer.zPosition = 10
+        addSubview(v)
+        return v
+    }()
+
+    /// Native iOS 26 Liquid Glass expandable quick-input buttons placed above Go's Metal layer.
+    private lazy var quickInputOverlay: NativeQuickInputOverlayView = {
+        let v = NativeQuickInputOverlayView(frame: bounds)
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        v.layer.zPosition = 12
+        addSubview(v)
+        return v
+    }()
+
+    /// Native iOS 26 Liquid Glass floating tab bar docks placed above Go's Metal layer.
+    private lazy var tabDockOverlay: NativeTabDockOverlayView = {
+        let v = NativeTabDockOverlayView(frame: bounds)
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        v.layer.zPosition = 11
+        addSubview(v)
+        return v
+    }()
+
+    func placeNativeMenus(_ data: [UInt8]) {
+        menuOverlay.apply(data, windowID: id)
+    }
+
+    func placeNativeQuickInputs(_ data: [UInt8]) {
+        quickInputOverlay.apply(data, windowID: id)
+    }
+
+    func placeNativeTabDocks(_ data: [UInt8]) {
+        tabDockOverlay.apply(data, windowID: id)
+    }
+
     func hold(_ w: HostWindow) {
         w.holder = self
         w.autoresizingMask = []
         let h = Held(w)
+        h.clip.isOpaque = false
+        h.clip.backgroundColor = .clear
         h.clip.clipsToBounds = true
         h.clip.isHidden = true
         h.clip.addSubview(w)
@@ -291,6 +334,19 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     // of, as it closes what a press outside closes.
     override func hitTest(_ p: CGPoint, with e: UIEvent?) -> UIView? {
         guard self.point(inside: p, with: e) else { return nil }
+        if let hit = quickInputOverlay.hitTest(convert(p, to: quickInputOverlay), with: e) {
+            return hit
+        }
+        if let hit = tabDockOverlay.hitTest(convert(p, to: tabDockOverlay), with: e) {
+            return hit
+        }
+        if let hit = menuOverlay.hitTest(convert(p, to: menuOverlay), with: e) {
+            if let t = e?.timestamp, t != pressedAt {
+                pressedAt = t
+                Go.send(Event.viewPressed(id: id, x: Double(p.x), y: Double(p.y)))
+            }
+            return hit
+        }
         for h in held.reversed() where h.takes(p) {
             if let t = e?.timestamp, t != pressedAt {
                 pressedAt = t
@@ -438,6 +494,8 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     // The keyboard.
 
     override var canBecomeFirstResponder: Bool { true }
+    private let hiddenInputView = UIView(frame: .zero)
+    override var inputView: UIView? { editing ? nil : hiddenInputView }
 
     func setTextInput(_ c: SetTextInputCall) {
         let wasEditing = editing
@@ -454,8 +512,15 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         apply(text: c.text, base: c.base, length: c.length, selStart: c.selStart, selEnd: c.selEnd, markStart: c.markStart, markEnd: c.markEnd)
         if selChanged { inputDelegate?.selectionDidChange(self) }
         if textChanged { inputDelegate?.textDidChange(self) }
-        if editing && (!isFirstResponder || c.show != shows) {
-            becomeFirstResponder()
+        if editing {
+            selectionProxy?.dismissMenu()
+        }
+        if editing && (!isFirstResponder || c.show != shows || !wasEditing) {
+            if isFirstResponder {
+                reloadInputViews()
+            } else {
+                becomeFirstResponder()
+            }
         } else if !editing && wasEditing && isFirstResponder {
             resignFirstResponder()
         } else if editing && (traitsChanged || another) {
@@ -727,30 +792,96 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     }
 
     // The system's edit menu: UIEditMenuInteraction asks this view, the first
-    // responder, what it can do, and calls it.
+    // responder, what it can do, and calls it. For read-only selected text, we
+    // present through an invisible non-editable UITextView proxy so UIKit
+    // natively provides Copy, Look Up, Translate, Search Web, Learn..., and
+    // Share... alongside custom SelectionActions without opening the keyboard.
 
     private var menuActions: [String] = []
+    private var selectionProxy: SelectionMenuProxyView?
     private lazy var editMenu: UIEditMenuInteraction = {
-        let i = UIEditMenuInteraction(delegate: nil)
+        let i = UIEditMenuInteraction(delegate: self)
         addInteraction(i)
         return i
     }()
 
+    private func parseCustomMenuActions(_ rawActions: [String]) -> [(id: String, title: String)] {
+        rawActions.compactMap { raw in
+            guard raw.hasPrefix("custom:") else { return nil }
+            let rest = String(raw.dropFirst("custom:".count))
+            guard let sep = rest.firstIndex(of: ":") else { return nil }
+            let actID = String(rest[..<sep])
+            let title = String(rest[rest.index(after: sep)...])
+            guard !actID.isEmpty, !title.isEmpty else { return nil }
+            return (id: actID, title: title)
+        }
+    }
+
+    private func ensureSelectionProxy() -> SelectionMenuProxyView {
+        if let p = selectionProxy { return p }
+        let p = SelectionMenuProxyView(frame: .zero)
+        p.onCommand = { [weak self] cmd in
+            guard let self else { return }
+            self.edit(Event.textCommand(id: self.id, command: cmd))
+        }
+        addSubview(p)
+        selectionProxy = p
+        return p
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        menuFor configuration: UIEditMenuConfiguration,
+        suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+        let custom = parseCustomMenuActions(menuActions).map { act in
+            UIAction(title: act.title) { [weak self] _ in
+                guard let self else { return }
+                self.edit(Event.textCommand(id: self.id, command: "custom:\(act.id)"))
+            }
+        }
+        guard !custom.isEmpty else { return nil }
+        var children = suggestedActions
+        let customGroup = UIMenu(options: .displayInline, children: custom)
+        children.insert(customGroup, at: 0)
+        return UIMenu(children: children)
+    }
+
     func showMenu(_ c: ShowMenuCall) {
-        menuActions = c.actions
+        let pb = UIPasteboard.general
+        let hasPaste = pb.hasStrings || pb.hasURLs || Host.hasClipboardImage(pb)
+        menuActions = c.actions.filter { act in
+            act != "paste" || hasPaste
+        }
+        guard !menuActions.isEmpty else { return }
+        let pt = CGPoint(x: c.x, y: c.y)
+        if !editing && !c.text.isEmpty {
+            editMenu.dismissMenu()
+            let allowed = Set(menuActions.filter { !$0.hasPrefix("custom:") })
+            let custom = parseCustomMenuActions(menuActions)
+            ensureSelectionProxy().present(text: c.text, in: bounds, at: pt, allowed: allowed, custom: custom)
+            return
+        }
+        selectionProxy?.dismissMenu()
         if !isFirstResponder { becomeFirstResponder() }
-        let cfg = UIEditMenuConfiguration(identifier: nil, sourcePoint: CGPoint(x: c.x, y: c.y))
+        let cfg = UIEditMenuConfiguration(identifier: nil, sourcePoint: pt)
         cfg.preferredArrowDirection = .down
         editMenu.presentEditMenu(with: cfg)
     }
 
-    func hideMenu() { editMenu.dismissMenu() }
+    func hideMenu() {
+        editMenu.dismissMenu()
+        selectionProxy?.dismissMenu()
+    }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         switch action {
         case #selector(UIResponderStandardEditActions.cut(_:)): return menuActions.contains("cut")
         case #selector(UIResponderStandardEditActions.copy(_:)): return menuActions.contains("copy")
-        case #selector(UIResponderStandardEditActions.paste(_:)): return menuActions.contains("paste")
+        case #selector(UIResponderStandardEditActions.paste(_:)):
+            guard editing else { return false }
+            let pb = UIPasteboard.general
+            return pb.hasStrings || pb.hasURLs || Host.hasClipboardImage(pb) || menuActions.contains("paste")
         case #selector(UIResponderStandardEditActions.selectAll(_:)): return menuActions.contains("selectAll")
         default: return false
         }
@@ -758,7 +889,14 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
 
     override func cut(_ sender: Any?) { edit(Event.textCommand(id: id, command: "cut")) }
     override func copy(_ sender: Any?) { edit(Event.textCommand(id: id, command: "copy")) }
-    override func paste(_ sender: Any?) { edit(Event.textCommand(id: id, command: "paste")) }
+    override func paste(_ sender: Any?) {
+        // Snapshot UIPasteboard synchronously inside UIKit's system-authorized paste(_:) callback
+        // so iOS 16+ grants silent clipboard access (no "Allow Paste" prompt) for both text and images,
+        // then route through textCommand("paste") so TextInput/TextArea OnPaste handlers always run.
+        Host.shared.withPasteSnapshot {
+            edit(Event.textCommand(id: id, command: "paste"))
+        }
+    }
     override func selectAll(_ sender: Any?) { edit(Event.textCommand(id: id, command: "selectAll")) }
 
     // The system's magnifier, while a finger drags a handle.
@@ -873,4 +1011,206 @@ final class AccessElement: UIAccessibilityElement {
     override func accessibilityActivate() -> Bool { surface?.accessAction(node, "press") ?? false }
     override func accessibilityIncrement() { _ = surface?.accessAction(node, "increment") }
     override func accessibilityDecrement() { _ = surface?.accessAction(node, "decrement") }
+}
+
+/// Invisible read-only UITextView proxy used to present UIEditMenuInteraction
+/// over non-editable selected text. Because it is a real non-editable UITextView
+/// holding the selected string, UIKit automatically supplies Copy, Look Up,
+/// Translate, Search Web, Learn..., and Share... in the system edit menu and its
+/// iOS 26 overflow sheet while keeping the software keyboard closed.
+private final class SelectionMenuProxyView: UITextView, UIEditMenuInteractionDelegate, UITextViewDelegate {
+    var allowedActions: Set<String> = []
+    var customActions: [(id: String, title: String)] = []
+    var onCommand: ((String) -> Void)?
+    private var menuSourcePoint: CGPoint = .zero
+
+    private lazy var proxyEditMenu: UIEditMenuInteraction = {
+        let i = UIEditMenuInteraction(delegate: self)
+        addInteraction(i)
+        return i
+    }()
+
+    override init(frame: CGRect, textContainer: NSTextContainer?) {
+        super.init(frame: frame, textContainer: textContainer)
+        isEditable = false
+        isSelectable = true
+        isScrollEnabled = false
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+        backgroundColor = .clear
+        textColor = .clear
+        tintColor = .clear
+        isOpaque = false
+        alpha = 0.02
+        clipsToBounds = true
+        textContainerInset = .zero
+        self.textContainer.lineFragmentPadding = 0
+        delegate = self
+        if #available(iOS 18.0, *) {
+            writingToolsBehavior = .none
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    func present(
+        text selectedText: String,
+        in parentBounds: CGRect,
+        at point: CGPoint,
+        allowed: Set<String>,
+        custom: [(id: String, title: String)]
+    ) {
+        allowedActions = allowed
+        customActions = custom
+
+        let w: CGFloat = min(max(parentBounds.width - 32, 80), 240)
+        let h: CGFloat = 24
+        let ox = max(0, min(max(0, parentBounds.width - w), point.x - w / 2))
+        let oy = max(0, min(max(0, parentBounds.height - h), point.y))
+        frame = CGRect(x: ox, y: oy, width: w, height: h)
+
+        self.text = selectedText
+        let utf16Len = (selectedText as NSString).length
+        selectedRange = NSRange(location: 0, length: utf16Len)
+
+        menuSourcePoint = CGPoint(
+            x: max(0, min(w, point.x - ox)),
+            y: max(0, min(h, point.y - oy))
+        )
+
+        if !isFirstResponder {
+            _ = becomeFirstResponder()
+        }
+        let cfg = UIEditMenuConfiguration(identifier: nil, sourcePoint: menuSourcePoint)
+        cfg.preferredArrowDirection = .down
+        proxyEditMenu.presentEditMenu(with: cfg)
+    }
+
+    func dismissMenu() {
+        proxyEditMenu.dismissMenu()
+        if isFirstResponder {
+            _ = resignFirstResponder()
+        }
+    }
+
+    private static func localizedSearchWebTitle() -> String {
+        let lang = (Locale.preferredLanguages.first ?? "").lowercased()
+        if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") {
+            return "搜尋網頁"
+        }
+        if lang.hasPrefix("zh") {
+            return "搜索网页"
+        }
+        return "Search Web"
+    }
+
+    private static func containsSearchWeb(_ elements: [UIMenuElement]) -> Bool {
+        for el in elements {
+            if let menu = el as? UIMenu {
+                if containsSearchWeb(menu.children) { return true }
+            } else if let cmd = el as? UICommand {
+                let sel = NSStringFromSelector(cmd.action).lowercased()
+                if sel.contains("searchweb") { return true }
+                if cmd.title == "Search Web" || cmd.title == "搜索网页" || cmd.title == "搜尋網頁" { return true }
+            } else if let act = el as? UIAction {
+                if act.title == "Search Web" || act.title == "搜索网页" || act.title == "搜尋網頁" { return true }
+            }
+        }
+        return false
+    }
+
+    private func makeSearchWebAction() -> UIAction? {
+        let query = (self.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return nil }
+        return UIAction(
+            title: Self.localizedSearchWebTitle(),
+            image: UIImage(systemName: "magnifyingglass")
+        ) { [weak self] _ in
+            guard let self else { return }
+            var comps = URLComponents(string: "https://www.google.com/search")
+            comps?.queryItems = [URLQueryItem(name: "q", value: query)]
+            if let url = comps?.url {
+                UIApplication.shared.open(url)
+            }
+            self.dismissMenu()
+        }
+    }
+
+    private func buildCombinedMenu(suggestedActions: [UIMenuElement]) -> UIMenu? {
+        let items = customActions.map { act in
+            UIAction(title: act.title) { [weak self] _ in
+                guard let self else { return }
+                self.onCommand?("custom:\(act.id)")
+                self.dismissMenu()
+            }
+        }
+        var children = suggestedActions
+        if !Self.containsSearchWeb(children), let searchAction = makeSearchWebAction() {
+            if let idx = children.firstIndex(where: { ($0 as? UIMenu)?.identifier == .lookup }),
+               let lookupMenu = children[idx] as? UIMenu {
+                children[idx] = lookupMenu.replacingChildren(lookupMenu.children + [searchAction])
+            } else {
+                let searchGroup = UIMenu(options: .displayInline, children: [searchAction])
+                if let shareIdx = children.firstIndex(where: { ($0 as? UIMenu)?.identifier == .share }) {
+                    children.insert(searchGroup, at: shareIdx)
+                } else {
+                    children.append(searchGroup)
+                }
+            }
+        }
+        if !items.isEmpty {
+            let customGroup = UIMenu(options: .displayInline, children: items)
+            children.insert(customGroup, at: 0)
+        }
+        return UIMenu(children: children)
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        menuFor configuration: UIEditMenuConfiguration,
+        suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+        buildCombinedMenu(suggestedActions: suggestedActions)
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        targetRectFor configuration: UIEditMenuConfiguration
+    ) -> CGRect {
+        CGRect(x: menuSourcePoint.x - 1, y: menuSourcePoint.y, width: 2, height: 1)
+    }
+
+    func textView(
+        _ textView: UITextView,
+        editMenuForTextIn range: NSRange,
+        suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+        buildCombinedMenu(suggestedActions: suggestedActions)
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        switch action {
+        case #selector(UIResponderStandardEditActions.copy(_:)):
+            return allowedActions.contains("copy") && selectedRange.length > 0
+        case #selector(UIResponderStandardEditActions.selectAll(_:)):
+            return allowedActions.contains("selectAll")
+        case #selector(UIResponderStandardEditActions.cut(_:)),
+             #selector(UIResponderStandardEditActions.paste(_:)),
+             #selector(UIResponderStandardEditActions.delete(_:)):
+            return false
+        default:
+            return super.canPerformAction(action, withSender: sender)
+        }
+    }
+
+    override func copy(_ sender: Any?) {
+        onCommand?("copy")
+    }
+
+    override func selectAll(_ sender: Any?) {
+        onCommand?("selectAll")
+    }
 }

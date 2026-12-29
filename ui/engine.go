@@ -238,6 +238,13 @@ type engine struct {
 	// focusLost says the node with the focus went (retire), which the
 	// next frame tells.
 	focusLost bool
+	// deferFocusPending defers leaving a focused text input on a touch
+	// press over a clickable control until pointerUp, so an on-screen
+	// keyboard does not dismiss mid-tap and move the control out from
+	// under the finger before the click registers.
+	deferFocusPending bool
+	deferFocusFrom    nodeID
+	deferFocusTarget  nodeID
 	// scopeFocus is the Selectable container whose text has the focus,
 	// which a press on the text gave it (selScope.pointer): the focus
 	// goes back to it as the text goes, is disabled or hidden.
@@ -470,7 +477,7 @@ type engine struct {
 	// type, whose descriptors would come into every app. gesture follows
 	// presses beyond what elements do with them, as dragging values and
 	// data out of elements (dragdrop.go), and paints over the frame.
-	web, drop, touches, glass, bar, winCtl, maxBtn, material any
+	web, drop, touches, glass, nativeMenus, nativeQuickInputs, nativeTabDocks, bar, winCtl, maxBtn, material any
 	// matches are the elements with a Match, a *matchTable (match.go);
 	// inViews those telling whether they show, an *inViews (inview.go),
 	// truncs whether their text is cut, a *truncations (truncated.go),
