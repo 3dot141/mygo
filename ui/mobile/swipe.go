@@ -175,7 +175,7 @@ var cover *ui.Transition
 
 func coverTransition() *ui.Transition {
 	if cover == nil {
-		cover = &ui.Transition{Animation: ui.Snappy, ClipInset: true}
+		cover = &ui.Transition{Animation: settleAnim, ClipInset: true}
 	}
 	return cover
 }

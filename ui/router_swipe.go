@@ -2,6 +2,7 @@ package ui
 
 import (
 	"slices"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
@@ -219,7 +220,7 @@ func (v *routeView) peekStart(prev *routeEntry) {
 	v.still(under)
 	under.frame.baseResolved(&lower)
 	p.side = side
-	v.peek, v.peekX, v.unpeek = p, 0, p.end
+	v.peek, v.peekX, v.peekVel, v.unpeek = p, 0, 0, p.end
 	v.peekAt(0)
 }
 
@@ -264,15 +265,45 @@ func (v *routeView) still(pg *routePage) {
 	}
 }
 
+// swipeSettleAnim scales a curve-based interactive swipe settle animation
+// proportionally to the remaining travel and finger release velocity (in
+// page-width fractions per second toward the target), while preserving any
+// explicit per-route Animation untouched.
+func swipeSettleAnim(pg *routePage, anim Animation, remaining, towardVel float32) Animation {
+	if pg != nil && pg.anim != nil || anim.Duration <= 0 {
+		return anim
+	}
+	rem := max(0, min(remaining, 1))
+	scale := max(float32(0.64), min(rem*1.2, 1))
+	dur := time.Duration(float32(anim.Duration) * scale)
+	if towardVel > 0.25 && rem > 0 {
+		velDur := time.Duration(float64(rem/towardVel) * float64(time.Second))
+		if velDur < dur {
+			dur = velDur
+		}
+	}
+	const minSettle = 155 * time.Millisecond
+	if dur < minSettle && anim.Duration > minSettle {
+		dur = minSettle
+	}
+	if dur > anim.Duration {
+		dur = anim.Duration
+	}
+	anim.Duration = dur
+	return anim
+}
+
 // peekGiveUp slides the page shown back over the page before, which then
 // hides.
 func (v *routeView) peekGiveUp() {
 	e := v.c.e
 	upper, lower, at := v.slide()
 	x := v.peekX
+	vel := -v.peekVel // positive when moving back toward x=0
 	v.peekX = 0
+	v.peekVel = 0
 	p := v.peek
-	anim := p.shown.animation(-1)
+	anim := swipeSettleAnim(p.shown, p.shown.animation(-1), x, vel)
 	if e.motion == nil {
 		e.motion = motionCode{}
 	}
@@ -310,7 +341,7 @@ func (p *pagePeek) end(reset bool) {
 		p.settle = nil
 	}
 	if v.peek == p {
-		v.peek, v.peekX, v.unpeek = nil, 0, nil
+		v.peek, v.peekX, v.peekVel, v.unpeek = nil, 0, 0, nil
 	}
 	for _, child := range slices.Backward(p.inner) {
 		pg := child.page

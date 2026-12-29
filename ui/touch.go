@@ -94,10 +94,15 @@ const (
 	// UIKit's hit test and Android's touch delegates allow for.
 	touchReach = 14
 	// edgeReach is how far from the left edge a finger starts iOS's swipe
-	// back, and swipeThrow how fast, in DIPs a second, a swipe goes back
-	// however far it went.
-	edgeReach  = 24
-	swipeThrow = 500
+	// back, swipeThrow how fast, in DIPs a second, a swipe goes back
+	// however far it went, and swipeCancelThrow how fast an opposite push
+	// cancels a swipe that already passed half the screen.
+	edgeReach        = 30
+	swipeThrow       = 450
+	swipeCancelThrow = 350
+	// swipeProjection is how far ahead (seconds) finger velocity projects
+	// the release position when deciding whether an edge swipe commits back.
+	swipeProjection = 0.12
 	// refreshPull is how far a finger pulls content past its top, as it
 	// shows, to refresh; refreshing, the content rests that far down.
 	refreshPull = 60
@@ -1680,12 +1685,18 @@ func (f *fingers) startEdgeSwipe(dx float32) bool {
 
 // endEdgeSwipe goes back if the swipe went far or fast enough, toward the
 // side it went at speed, in DIPs a second; else the page slides back.
+// Fluid Interfaces projection lets natural momentum finish cleanly and lets
+// an active push back cancel even past half the width.
 func (f *fingers) endEdgeSwipe(was touchPan, x, speed float32) {
 	d := x - was.x0
 	if was.edgeRTL {
 		d, speed = -d, -speed
 	}
-	if d > f.e.width/2 || speed > swipeThrow {
+	if v := f.swipe; v != nil && f.e.width > 0 {
+		v.peekVel = speed / f.e.width
+	}
+	projected := d + speed*swipeProjection
+	if (projected > f.e.width/2 && speed > -swipeCancelThrow) || speed > swipeThrow {
 		f.e.key(KeyEvent{Key: KeyBack})
 	}
 	// Going back took the page, unless something else took the key.

@@ -66,9 +66,17 @@ func scrim(fraction float32) style.Color {
 // settle is how what a finger let go of settles where it rests.
 var settle *ui.Transition
 
+var settleAnim = ui.Animation{
+	Spring: ui.SpringOptions{
+		Duration:  340 * time.Millisecond,
+		Bounce:    0.08,
+		Precision: 0.5,
+	},
+}
+
 func settleTransition() *ui.Transition {
 	if settle == nil {
-		settle = &ui.Transition{Animation: ui.Snappy, Pose: true, Colors: true}
+		settle = &ui.Transition{Animation: settleAnim, Pose: true, Colors: true}
 	}
 	return settle
 }
@@ -86,13 +94,14 @@ type drag struct {
 	// which it follows less and less far.
 	bounds  func() (lo, hi float32)
 	release func(pos, velocity float32)
+	active  bool
 	start   float32
 	lo, hi  float32
 	// moved says the last press moved past a tap's slop: its release is no
 	// click.
 	moved   bool
 	from    float32
-	samples [4]sample
+	samples [6]sample
 	n       int
 }
 
@@ -126,6 +135,8 @@ func (d *drag) along(p ui.Point) float32 {
 	return p.Y
 }
 
+const dragDeadzone = float32(4)
+
 func (d *drag) pointer(ev ui.PointerEvent) {
 	v := d.along(ev.Window)
 	now := d.c.Now()
@@ -134,6 +145,7 @@ func (d *drag) pointer(ev ui.PointerEvent) {
 		if ev.Button != 0 {
 			return
 		}
+		d.active = true
 		d.start = v - d.at.Peek()
 		d.from, d.moved = v, false
 		d.lo, d.hi = float32(math.Inf(-1)), float32(math.Inf(1))
@@ -142,17 +154,37 @@ func (d *drag) pointer(ev ui.PointerEvent) {
 		}
 		d.n = 0
 		d.sample(now, v)
-		d.dragging.Set(true)
+		if d.at.Peek() != 0 {
+			d.dragging.Set(true)
+		}
 	case ui.PointerMove:
-		if !d.dragging.Peek() {
+		if !d.active {
 			return
 		}
 		d.sample(now, v)
-		if abs(v-d.from) > 8 {
+		delta := v - d.from
+		if !d.dragging.Peek() {
+			if abs(delta) < dragDeadzone {
+				return
+			}
+			// Shift start past the deadzone so the row/sheet glides smoothly from 0
+			// instead of snapping by touchSlop on its first moving frame.
+			if delta > 0 {
+				d.start += dragDeadzone
+			} else {
+				d.start -= dragDeadzone
+			}
+			d.dragging.Set(true)
+		}
+		if abs(delta) > 8 {
 			d.moved = true
 		}
 		d.at.Set(band(v-d.start, d.lo, d.hi))
 	case ui.PointerRelease, ui.PointerCancel:
+		if !d.active {
+			return
+		}
+		d.active = false
 		if !d.dragging.Peek() {
 			return
 		}
@@ -177,9 +209,15 @@ func (d *drag) sample(t time.Time, v float32) {
 }
 
 // velocity is how fast the finger went over its last tenth of a second,
-// in DIPs a second.
+// in DIPs a second, zeroed if the finger paused before lifting.
 func (d *drag) velocity(now time.Time) float32 {
+	if d.n < 2 {
+		return 0
+	}
 	last := d.samples[0]
+	if now.Sub(last.t) > 45*time.Millisecond {
+		return 0
+	}
 	first := last
 	for i := 1; i < d.n; i++ {
 		if now.Sub(d.samples[i].t) > 100*time.Millisecond {
@@ -198,13 +236,17 @@ func (d *drag) velocity(now time.Time) float32 {
 // past where it is: as far as it goes slowing down as a scroll view's.
 func throw(velocity float32) float32 { return velocity * 0.15 }
 
-// band keeps v within lo and hi, past which it goes a third as far.
+// band keeps v within lo and hi, past which it yields with iOS's
+// asymptotic rubber-banding curve.
 func band(v, lo, hi float32) float32 {
+	const dim = float32(72)
 	switch {
 	case v < lo:
-		return lo + (v-lo)/3
+		over := lo - v
+		return lo - (1-1/(1+(over*0.55)/dim))*dim
 	case v > hi:
-		return hi + (v-hi)/3
+		over := v - hi
+		return hi + (1-1/(1+(over*0.55)/dim))*dim
 	}
 	return v
 }

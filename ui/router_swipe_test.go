@@ -107,6 +107,25 @@ func TestRouterSwipeThrown(t *testing.T) {
 	}
 }
 
+// Pulling past half the screen and then actively pushing back cancels instead
+// of forcing navigation back (Fluid Interfaces change-of-mind projection).
+func TestRouterSwipeChangeOfMindCancels(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	r := NewRouter("/a")
+	r.Transition = PageSlide
+	tt := swipeTester(r)
+	r.Push("/a/b")
+	tt.Advance(time.Second)
+	swipeFrom(tt, 260)
+	tt.Advance(16 * time.Millisecond)
+	tt.FingerMove(Point{225, 200})
+	tt.FingerUp(Point{225, 200})
+	tt.Advance(time.Second)
+	if r.Path() != "/a/b" {
+		t.Errorf("pushed back after crossing halfway: expected to stay on /a/b, got %s", r.Path())
+	}
+}
+
 // A finger the system takes away goes nowhere, however far it went.
 func TestRouterSwipeCanceled(t *testing.T) {
 	withOverscroll(t, overscrollBounce)

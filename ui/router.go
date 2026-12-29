@@ -793,11 +793,13 @@ type routeView struct {
 	// gone is the page to drop as its transition ends.
 	gone *routePage
 	// peek is the page before, which a gesture going back shows under the
-	// page shown, taken peekX of the way back (router_swipe.go), and
+	// page shown, taken peekX of the way back (router_swipe.go), peekVel
+	// its normalized release speed (width fractions per second), and
 	// unpeek ends it, nil without one.
-	peek   *pagePeek
-	peekX  float32
-	unpeek func(reset bool)
+	peek    *pagePeek
+	peekX   float32
+	peekVel float32
+	unpeek  func(reset bool)
 }
 
 // routePage is a page a view made: its element, what owns its bindings,
@@ -1117,6 +1119,10 @@ func (v *routeView) transition(old, pg *routePage, from, to string, swiped float
 		e.motion = motionCode{}
 	}
 	anim := owner.animation(dir)
+	if swiped >= 0 && swiped < 1 {
+		anim = swipeSettleAnim(owner, anim, 1-swiped, v.peekVel)
+		v.peekVel = 0
+	}
 	tr := &Transition{Animation: anim, Opacity: true, Pose: true}
 	page := pageStyle()
 	// A page over the other fills the stage, in front of it.
@@ -1230,13 +1236,13 @@ func (v *routeView) slide() (upper, lower cstyle, at func(cstyle, float32) cstyl
 	e := v.c.e
 	page := pageStyle()
 	v.stage.baseStyle(page, style.Overflow(style.Clip))
-	upper = e.styles.resolveAttrs(page, style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
-		style.Background(style.Palette.Background), style.Shadow(style.BoxShadow{Blur: 16, Color: style.RGBA(0, 0, 0, 0.15)}))
-	lower = e.styles.resolveAttrs(page, style.Background(style.Palette.Background))
 	side := float32(1)
 	if e.rtlAt(v.stage.id) {
 		side = -1
 	}
+	upper = e.styles.resolveAttrs(page, style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
+		style.Background(style.Palette.Background), style.Shadow(style.BoxShadow{X: -4 * side, Blur: 22, Color: style.RGBA(0, 0, 0, 0.18)}))
+	lower = e.styles.resolveAttrs(page, style.Background(style.Palette.Background))
 	return upper, lower, func(s cstyle, x float32) cstyle { s.Pose.XPercent = x * side; s.mark(sa.UPoseXPercent); return s }
 }
 

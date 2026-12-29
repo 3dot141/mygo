@@ -285,8 +285,12 @@ func TestSwipeRowActionsOffRest(t *testing.T) {
 	if hasDelete() {
 		t.Error("closed again, the row keeps its actions")
 	}
-	// A tap at rest reaches the content, not actions that are not there.
+	// A tap at rest reaches the content, not actions that are not there,
+	// and never mounts the hidden actions during PointerPress.
 	tt.FingerDown(ui.Point{X: 260, Y: 30})
+	if hasDelete() {
+		t.Error("plain press at rest prematurely mounted swipe actions")
+	}
 	tt.FingerUp(ui.Point{X: 260, Y: 30})
 	advance(tt, time.Second)
 	if taps == 0 || deleted != 1 {
