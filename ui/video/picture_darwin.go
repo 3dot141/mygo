@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -131,10 +132,10 @@ func loadCoreVideo() error {
 // right away; the picture releases it once no renderer draws it any
 // more. A buffer in another format, or 0, gives an empty picture.
 func PicturePixelBuffer(buf uintptr) ui.VideoPicture {
-	return picturePixelBufferWithCLL(buf, 0)
+	return picturePixelBufferWithCLL(buf, 0, false)
 }
 
-func picturePixelBufferWithCLL(buf uintptr, fallbackMaxCLL float32) ui.VideoPicture {
+func picturePixelBufferWithCLL(buf uintptr, fallbackMaxCLL float32, oneShot bool) ui.VideoPicture {
 	if buf == 0 || loadCoreVideo() != nil || cvBufferRetain(buf) == 0 {
 		return ui.VideoPicture{}
 	}
@@ -179,8 +180,20 @@ func picturePixelBufferWithCLL(buf uintptr, fallbackMaxCLL float32) ui.VideoPict
 		cvBufferRelease(buf)
 		return ui.VideoPicture{}
 	}
-	runtime.AddCleanup(s, func(b uintptr) { cvBufferRelease(b) }, buf)
-	return picture(s, w, h, func(dst []byte) []byte { return pixelBufferPixels(s, dst, w, h) })
+	cleanup := runtime.AddCleanup(s, func(b uintptr) { cvBufferRelease(b) }, buf)
+	var rel func()
+	if oneShot {
+		var released atomic.Bool
+		rel = func() {
+			if released.CompareAndSwap(false, true) {
+				cleanup.Stop()
+				s.Native = 0
+				runtime.KeepAlive(s)
+				cvBufferRelease(buf)
+			}
+		}
+	}
+	return pictureWithRelease(s, w, h, func(dst []byte) []byte { return pixelBufferPixels(s, dst, w, h) }, rel)
 }
 
 func primariesOf(buf uintptr) scene.ColorPrimaries {

@@ -16,6 +16,10 @@ type Picture struct {
 	// captures and smaller levels, into dst when it has room. Nil for a
 	// picture only on the GPU.
 	RGBA func(dst []byte) []byte
+	// Release, if non-nil, deterministically releases native resources owned
+	// exclusively by this picture once a Bitmap replaces it with another
+	// picture or drops it. It must be idempotent.
+	Release func()
 }
 
 // Box is set by package ui, which returns the ui.VideoPicture that holds

@@ -318,6 +318,9 @@ func Video(p *VideoPlayer) *ImageElement {
 		if i := slices.Index(p.views, img.Element); i >= 0 {
 			p.views = slices.Delete(p.views, i, i+1)
 		}
+		if p.closed && len(p.views) == 0 {
+			p.releaseLastPicture()
+		}
 	})
 	hidden := c.WindowHidden()
 	first := true
@@ -892,7 +895,21 @@ func (p *VideoPlayer) Close() {
 		}
 	}
 	p.closed, p.ended, p.moving = true, true, false
+	if len(p.views) == 0 {
+		p.releaseLastPicture()
+	}
 	p.publish()
+}
+
+func (p *VideoPlayer) releaseLastPicture() {
+	if p.bmp == nil || p.bmp.releasePic == nil {
+		return
+	}
+	if p.bmp.img != nil {
+		p.bmp.img.Surface = nil
+		p.bmp.img.Restore = nil
+	}
+	p.bmp.releasePicture()
 }
 
 // start has a goroutine decode the frames ahead of the playhead, from
@@ -1186,7 +1203,15 @@ func videoDuration(d time.Duration) time.Duration {
 // origin, as image.NewRGBA makes, is taken as it is, without a copy:
 // don't change its pixels until the next Update. Call it on the main
 // thread.
+func (b *Bitmap) releasePicture() {
+	if fn := b.releasePic; fn != nil {
+		b.releasePic = nil
+		fn()
+	}
+}
+
 func (b *Bitmap) Update(img image.Image) {
+	b.releasePicture()
 	s := scene.NewImage(img)
 	b.keepPixels() // its pixels are its own from now on
 	if s.W == b.img.W && s.H == b.img.H && b.img.Surface == nil && b.img.Scene == nil {
@@ -1213,6 +1238,8 @@ func (b *Bitmap) showPicture(pic VideoPicture) {
 	if p == nil {
 		return
 	}
+	prevRelease := b.releasePic
+	prevSurface := b.img.Surface
 	b.keepPixels()
 	before := b.displaySize()
 	img := b.img
@@ -1235,6 +1262,10 @@ func (b *Bitmap) showPicture(pic VideoPicture) {
 		}
 		b.videoPix = convert(b.videoPix)
 		return b.videoPix
+	}
+	b.releasePic = p.Release
+	if prevRelease != nil && prevSurface != p.Surface {
+		prevRelease()
 	}
 	img.Changed()
 	b.repaint()

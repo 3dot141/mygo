@@ -49,8 +49,12 @@ func PictureBGRA(pix []byte, stride, w, h int) ui.VideoPicture {
 // picture boxes a frame of a surface for ui to show, which converts it to
 // premultiplied RGBA with the surface, unless rgba reads it another way.
 func picture(s *scene.Surface, w, h int, rgba func(dst []byte) []byte) ui.VideoPicture {
+	return pictureWithRelease(s, w, h, rgba, nil)
+}
+
+func pictureWithRelease(s *scene.Surface, w, h int, rgba func(dst []byte) []byte, release func()) ui.VideoPicture {
 	if rgba == nil {
 		rgba = func(dst []byte) []byte { return s.RGBA(dst, w, h) }
 	}
-	return videobridge.New(&videobridge.Picture{Surface: s, W: w, H: h, RGBA: rgba}).(ui.VideoPicture)
+	return videobridge.New(&videobridge.Picture{Surface: s, W: w, H: h, RGBA: rgba, Release: release}).(ui.VideoPicture)
 }

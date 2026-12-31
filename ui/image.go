@@ -39,10 +39,12 @@ type Bitmap struct {
 	// views are the Images showing it, which Update paints again;
 	// videoPix are the pixels a frame of video was converted into, and
 	// chroma the chroma of an I420 frame, interleaved as NV12's
-	// (UpdateYUV).
-	views    []Element
-	videoPix []byte
-	chroma   []byte
+	// (UpdateYUV). releasePic releases native resources owned by the
+	// current one-shot video picture when superseded.
+	views      []Element
+	videoPix   []byte
+	chroma     []byte
+	releasePic func()
 	// remake makes the pixels again after ReleasePixels: it decodes again
 	// the data DecodeBitmap decoded, or converts again the image a bitmap
 	// NewBitmap made was made of, once ReleasePixels took it (source), or

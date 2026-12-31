@@ -45,3 +45,52 @@ func TestLowMemoryReleasesPaintCaches(t *testing.T) {
 		t.Fatalf("after low memory: %d renderers, %d pictures, paths %v, last %v, %d ops", len(made), len(e.pictures), e.paths != nil, h.last != nil, len(e.prev.Ops))
 	}
 }
+
+type trimGPU struct {
+	testGPU
+	trimmed int
+}
+
+func (g *trimGPU) Trim() { g.trimmed++ }
+
+// A renderer implementing trimRenderer (Metal on macOS/iOS) trims its caches
+// in place on SurfaceLowMemory without releasing or recreating its layer,
+// avoiding full-screen black flashes while still releasing CPU paint caches.
+func TestLowMemoryTrimsRendererWithoutRelease(t *testing.T) {
+	logo := MustParseSVG([]byte(logoSrc))
+	var made []*trimGPU
+	h, _, frame := windowGPUHost(t, func() {
+		Column().Children(func() {
+			Text("Hello")
+			Image(logo).Style(style.Width(30), style.Height(10))
+		})
+	}, func() (gpuRenderer, error) {
+		g := &trimGPU{}
+		made = append(made, g)
+		return g, nil
+	})
+	frame()
+	e := h.e
+	if len(made) != 1 || len(e.pictures) == 0 || h.last == nil {
+		t.Fatalf("first frame: %d renderers, %d pictures, last %v", len(made), len(e.pictures), h.last != nil)
+	}
+	cur, prev := e.cur, e.prev
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceLowMemory})
+	if made[0].trimmed != 1 || made[0].released != 0 || h.gpu != made[0] {
+		t.Fatalf("low memory: trimmed %d, released %d, same renderer %v", made[0].trimmed, made[0].released, h.gpu == made[0])
+	}
+	if h.last != nil || e.pictures != nil || e.paths != nil || e.cur == cur || e.prev == prev {
+		t.Fatalf("low memory did not clear CPU paint caches: last %v, %d pictures, paths %v, scenes kept %v",
+			h.last != nil, len(e.pictures), e.paths != nil, e.cur == cur || e.prev == prev)
+	}
+	frame()
+	if len(made) != 1 || made[0].frames != 2 || len(e.pictures) == 0 || h.last == nil {
+		t.Fatalf("after low memory trim: %d renderers, %d frames, %d pictures, last %v",
+			len(made), made[0].frames, len(e.pictures), h.last != nil)
+	}
+	// SurfaceRenew must still release non-renewable renderers rather than calling Trim.
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceRenew})
+	if made[0].released != 1 || h.gpu != nil {
+		t.Fatalf("surface renew: released %d, gpu %v", made[0].released, h.gpu)
+	}
+}

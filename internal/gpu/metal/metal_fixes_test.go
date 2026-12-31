@@ -438,3 +438,66 @@ func TestSetLayerOpaqueWaitsForPresenter(t *testing.T) {
 	// Release the fetch started after frame 2 before cleanup stops presenter.
 	close(gate)
 }
+
+// TestTrimPreservesLayerAndRebuildsTextures verifies that Renderer.Trim frees
+// cached GPU textures and video caches under memory pressure while keeping the
+// CAMetalLayer attached and pipelines compiled (avoiding full-screen black
+// flashes on foreground iOS memory warnings), and shrinks drawables when
+// occluded.
+func TestTrimPreservesLayerAndRebuildsTextures(t *testing.T) {
+	r, cleanup := newLayerRenderer(t)
+	defer cleanup()
+
+	s := gputest.VideoScene()
+	s.Ops = s.Ops[:1]
+	if err := r.Render(s); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.images) == 0 || r.formats[0].pipeline == 0 {
+		t.Fatalf("before Trim: images=%d pipeline=%#x", len(r.images), r.formats[0].pipeline)
+	}
+	layerBefore := r.layer
+	pipeBefore := r.formats[0].pipeline
+
+	// Foreground Trim: releases cached textures without removing CAMetalLayer or shrinking drawables.
+	r.Trim()
+	if r.layer != layerBefore || send(r.layer, "superlayer") != r.superlayer {
+		t.Fatal("foreground Trim detached or replaced CAMetalLayer")
+	}
+	if r.formats[0].pipeline != pipeBefore {
+		t.Fatal("foreground Trim destroyed compiled Metal pipeline")
+	}
+	if len(r.images) != 0 || r.video.cache != 0 {
+		t.Fatalf("foreground Trim left cached textures: images=%d videoCache=%#x", len(r.images), r.video.cache)
+	}
+	if r.trimmed {
+		t.Fatal("foreground Trim shrunk drawables while window is visible")
+	}
+
+	// Next frame redraws cleanly and repopulates textures on the same layer.
+	if err := r.Render(s); err != nil {
+		t.Fatalf("Render after foreground Trim: %v", err)
+	}
+	if len(r.images) == 0 {
+		t.Fatal("Render after foreground Trim did not rebuild image texture")
+	}
+
+	// Occluded Trim: also shrinks spare drawables to 1x1 while keeping layer attached.
+	r.SetOccluded(true)
+	r.Trim()
+	if !r.trimmed {
+		t.Fatal("occluded Trim did not shrink spare drawables")
+	}
+	if send(r.layer, "superlayer") != r.superlayer {
+		t.Fatal("occluded Trim detached CAMetalLayer")
+	}
+
+	// Restoring visibility and rendering recovers full-size drawables cleanly.
+	r.SetOccluded(false)
+	if err := r.Render(s); err != nil {
+		t.Fatalf("Render after occluded Trim: %v", err)
+	}
+	if r.trimmed {
+		t.Fatal("Render after occluded Trim did not restore drawables")
+	}
+}

@@ -603,6 +603,7 @@ func New(layer uintptr) (r *Renderer, err error) {
 			// commit the one Core Animation would begin.
 			tx := class("CATransaction")
 			send(tx, "begin")
+			send(tx, "setDisableActions:", 1)
 			send(layer, "addSublayer:", ml)
 			send(tx, "commit")
 			flushTransactions()
@@ -2372,6 +2373,28 @@ func trimWait(since time.Duration, occluded, busy bool) time.Duration {
 		return occludedTrimAfter
 	}
 	return 0
+}
+
+// Trim releases cached GPU textures, video texture caches, and temporary
+// buffers under memory pressure while keeping the CAMetalLayer, device,
+// and compiled pipelines intact so the window stays on screen without
+// tearing down its native layer. When occluded, it also shrinks spare
+// drawables via trim.
+func (r *Renderer) Trim() {
+	if r.occluded {
+		r.trim()
+		return
+	}
+	if r.layer != 0 {
+		pool(r.dropPending)
+		r.pre.drain()
+	}
+	pool(func() {
+		r.waitLast()
+		r.releaseTextures()
+		r.ages.Reset()
+		r.diff.Release()
+	})
 }
 
 // trim gives back the drawables the layer does not show, and what the

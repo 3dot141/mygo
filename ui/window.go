@@ -103,6 +103,13 @@ type renewableRenderer interface {
 	Attach(n platform.SurfaceNative) error
 }
 
+// trimRenderer is a GPU renderer that can drop its cached textures and
+// buffers under low-memory pressure while keeping its native layer and
+// compiled pipelines intact so the window does not flash black.
+type trimRenderer interface {
+	Trim()
+}
+
 // enableAccessibility, where the platform has it, links the bridge of its
 // surfaces to assistive technology, which apps without native UI do not
 // carry: Linux's desktops set it (access_linux.go).
@@ -738,16 +745,20 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 			// What the next frames shape again: phones tell.
 			e.touch.lowMemory()
 		}
-		if r, ok := h.gpu.(renewableRenderer); ok && ev.Kind == platform.SurfaceRenew {
-			// Kept, for the surface's new native objects (#2055).
-			r.Detach()
-			h.releaseParked()
-			h.parked = r
-		} else if h.gpu != nil {
-			h.gpu.Release()
+		if r, ok := h.gpu.(trimRenderer); ok && ev.Kind == platform.SurfaceLowMemory {
+			r.Trim()
+		} else {
+			if r, ok := h.gpu.(renewableRenderer); ok && ev.Kind == platform.SurfaceRenew {
+				// Kept, for the surface's new native objects (#2055).
+				r.Detach()
+				h.releaseParked()
+				h.parked = r
+			} else if h.gpu != nil {
+				h.gpu.Release()
+			}
+			h.gpu = nil
+			h.gpuTried, h.retryAt = false, time.Time{}
 		}
-		h.gpu = nil
-		h.gpuTried, h.retryAt = false, time.Time{}
 		e.markAll(dirtyPaint)
 		if ev.Kind == platform.SurfaceLowMemory {
 			// What the next frame paints again, as all of it repaints: the

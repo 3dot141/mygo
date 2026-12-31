@@ -606,9 +606,9 @@ func (e *avEngine) Frame(t time.Time) (ui.VideoPicture, bool, bool) {
 			}
 			e.buf, changed = buf, true
 			e.w, e.h = int(cvPixelBufferGetWidth(buf)), int(cvPixelBufferGetHeight(buf))
-			// The picture keeps a reference of its own, which it releases
-			// once no renderer draws it.
-			e.pic = picturePixelBufferWithCLL(buf, float32(e.trackCLL.Load()))
+			// The picture keeps a reference of its own, released deterministically
+			// once the next frame supersedes it (with GC cleanup as fallback).
+			e.pic = picturePixelBufferWithCLL(buf, float32(e.trackCLL.Load()), true)
 			e.mu.Lock()
 			if e.state == ui.VideoLoading {
 				e.state = ui.VideoReady
