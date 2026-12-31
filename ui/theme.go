@@ -93,6 +93,11 @@ type Theme struct {
 	Radius   float32
 	FontSize float32
 	Font     string
+	// Antialiased draws text without Core Text's font smoothing on macOS,
+	// producing thinner, crisper strokes matching iOS and CSS
+	// -webkit-font-smoothing: antialiased. It changes nothing on platforms
+	// that do not smooth fonts.
+	Antialiased bool
 	// Spacing is the unit of room that Space measures in, to size the
 	// paddings and gaps of an app's own elements in step: 4 by default,
 	// 3 compact, 5 roomy; 0 is 4. The built-in widgets' paddings, gaps

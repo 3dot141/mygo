@@ -356,6 +356,7 @@ final class NativeTabDockOverlayView: UIView {
     private var entries: [Int: Entry] = [:]
     private var order: [Int] = []
     private var windowID: Int = 0
+    private var hasShownDock = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -386,11 +387,14 @@ final class NativeTabDockOverlayView: UIView {
         for spec in specs {
             seen.insert(spec.anchorID)
             nextOrder.append(spec.anchorID)
+            let isNew: Bool
             let entry: Entry
             if let existing = entries[spec.anchorID] {
                 entry = existing
+                isNew = false
             } else {
                 entry = Entry(anchorID: spec.anchorID)
+                isNew = true
                 let aid = spec.anchorID
                 entry.capsule.onSelect = { [weak self] idx in
                     guard let self else { return }
@@ -400,23 +404,45 @@ final class NativeTabDockOverlayView: UIView {
                 entries[spec.anchorID] = entry
             }
 
+            let prevFrame = entry.frame
             entry.frame = spec.frame
             entry.clip = spec.clip
             entry.covers = spec.covers
             let hidden = spec.frame.isEmpty || spec.clip.isEmpty || spec.items.isEmpty || entry.isOccluded()
             entry.capsule.isHidden = hidden
             if !hidden {
-                if entry.capsule.frame != spec.frame {
-                    entry.capsule.frame = spec.frame
+                if prevFrame != spec.frame || isNew {
+                    entry.capsule.bounds = CGRect(origin: .zero, size: spec.frame.size)
+                    entry.capsule.center = CGPoint(x: spec.frame.midX, y: spec.frame.midY)
                 }
                 entry.capsule.apply(items: spec.items)
+                if isNew && hasShownDock {
+                    entry.capsule.alpha = 0
+                    entry.capsule.transform = CGAffineTransform(translationX: 0, y: 12)
+                    UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                        entry.capsule.alpha = 1
+                        entry.capsule.transform = .identity
+                    }
+                }
+                hasShownDock = true
             }
             bringSubviewToFront(entry.capsule)
         }
 
         for (id, entry) in entries where !seen.contains(id) {
-            entry.capsule.removeFromSuperview()
             entries[id] = nil
+            let v = entry.capsule
+            v.isUserInteractionEnabled = false
+            if v.isHidden || v.alpha <= 0.01 {
+                v.removeFromSuperview()
+            } else {
+                UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+                    v.alpha = 0
+                    v.transform = CGAffineTransform(translationX: 0, y: 18)
+                } completion: { _ in
+                    v.removeFromSuperview()
+                }
+            }
         }
         order = nextOrder
     }

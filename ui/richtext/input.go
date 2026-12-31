@@ -282,7 +282,10 @@ func (ed *editor) prevWord(i int) int {
 }
 
 // wordAt returns the word, or the run of other runes, around i, within its
-// paragraph.
+// paragraph. For CJK scripts (Han/Hiragana/Katakana), uses platform native
+// word segmentation (CoreFoundation CFStringTokenizer on Darwin) when
+// available so double-tap selects whole Chinese/Japanese words like iOS
+// UITextView, falling back to WordBoundary elsewhere.
 func (ed *editor) wordAt(i int) (int, int) {
 	n := ed.text.Len()
 	if n == 0 {
@@ -292,6 +295,15 @@ func (ed *editor) wordAt(i int) (int, int) {
 	at := ed.runeAt(i)
 	if at == '\n' {
 		return i, i
+	}
+	if text.StandsAlone(at) {
+		pa, pz := ed.text.ParagraphRange(i)
+		if pz > pa {
+			para := ed.text.Slice(pa, pz).String()
+			if ws, we, ok := text.WordRange(para, i-pa); ok && we > ws {
+				return pa + ws, pa + we
+			}
+		}
 	}
 	a, z := i, i
 	for next := at; a > 0; a-- {
@@ -513,7 +525,7 @@ func (ed *editor) keyDown(key ui.Key, mods ui.Modifiers) bool {
 	word := (!mac && m == ui.Ctrl) || (mac && m == ui.Alt)
 	if key == ui.KeyV && shift && (m == ui.Cmd || m == ui.Cmd|ui.Alt) {
 		// Paste and Match Style: ⇧⌥⌘V, and ⇧⌘V as Notes has it.
-		return ed.editCommand("pasteAndMatchStyle")
+		return ed.Command("pasteAndMatchStyle", true)
 	}
 	a, z := ed.selection()
 	n := ed.text.Len()
@@ -625,7 +637,7 @@ func (ed *editor) keyDown(key ui.Key, mods ui.Modifiers) bool {
 		return true
 	case ui.KeyA:
 		if m == ui.Cmd {
-			return ed.editCommand("selectAll")
+			return ed.Command("selectAll", true)
 		}
 	case ui.KeyC, ui.KeyX, ui.KeyV, ui.KeyZ, ui.KeyY:
 		if m != ui.Cmd {
@@ -633,19 +645,19 @@ func (ed *editor) keyDown(key ui.Key, mods ui.Modifiers) bool {
 		}
 		switch key {
 		case ui.KeyC:
-			return ed.editCommand("copy")
+			return ed.Command("copy", true)
 		case ui.KeyX:
-			return ed.editCommand("cut")
+			return ed.Command("cut", true)
 		case ui.KeyV:
-			return ed.editCommand("paste")
+			return ed.Command("paste", true)
 		case ui.KeyZ:
 			if shift {
-				return ed.editCommand("redo")
+				return ed.Command("redo", true)
 			}
-			return ed.editCommand("undo")
+			return ed.Command("undo", true)
 		case ui.KeyY:
 			if !mac {
-				return ed.editCommand("redo")
+				return ed.Command("redo", true)
 			}
 		}
 	}
@@ -882,9 +894,9 @@ func shortcut(key ui.Key, mods ui.Modifiers) (string, bool) {
 func (ed *editor) menu(m *ui.Menu) {
 	a, z := ed.selection()
 	ro := ed.opts.ReadOnly
-	m.Item(l10n.Cut()).Shortcut(ui.Cmd, ui.KeyX).Disabled(ro || a == z).OnClick(func() { ed.editCommand("cut") })
-	m.Item(l10n.Copy()).Shortcut(ui.Cmd, ui.KeyC).Disabled(a == z).OnClick(func() { ed.editCommand("copy") })
-	m.Item(l10n.Paste()).Shortcut(ui.Cmd, ui.KeyV).Disabled(ro).OnClick(func() { ed.editCommand("paste") })
+	m.Item(l10n.Cut()).Shortcut(ui.Cmd, ui.KeyX).Disabled(ro || a == z).OnClick(func() { ed.Command("cut", true) })
+	m.Item(l10n.Copy()).Shortcut(ui.Cmd, ui.KeyC).Disabled(a == z).OnClick(func() { ed.Command("copy", true) })
+	m.Item(l10n.Paste()).Shortcut(ui.Cmd, ui.KeyV).Disabled(ro).OnClick(func() { ed.Command("paste", true) })
 	m.Separator()
-	m.Item(l10n.SelectAll()).Shortcut(ui.Cmd, ui.KeyA).OnClick(func() { ed.editCommand("selectAll") })
+	m.Item(l10n.SelectAll()).Shortcut(ui.Cmd, ui.KeyA).OnClick(func() { ed.Command("selectAll", true) })
 }

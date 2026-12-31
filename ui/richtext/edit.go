@@ -503,6 +503,15 @@ func (ed *editor) editCommand(name string) bool {
 	case "selectAll":
 		ed.setSel(0, ed.text.Len(), text.Downstream)
 		return true
+	case "selectWord":
+		if n := ed.text.Len(); n > 0 {
+			at := min(ed.caret, n-1)
+			sa, sz := ed.wordAt(at)
+			if sz > sa {
+				ed.setSel(sa, sz, text.Downstream)
+			}
+		}
+		return true
 	case "delete":
 		if a != z && !ed.opts.ReadOnly {
 			ed.deleteRange(a, z, false)
@@ -733,6 +742,10 @@ func (ed *editor) Command(name string, run bool) bool {
 	case "selectAll":
 		if !run {
 			return true
+		}
+	case "selectWord":
+		if !run {
+			return ed.text.Len() > 0 && a == z
 		}
 	default:
 		if !run {

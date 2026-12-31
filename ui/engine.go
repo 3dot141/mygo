@@ -502,6 +502,11 @@ type engine struct {
 	events        map[platform.SurfaceEventKind]func(platform.SurfaceEvent) bool
 	beforePresent []func()
 	framed        []func()
+	// latchedFrame reports that at least one track consumed its first-frame
+	// latch in this frame; frameOverruns holds one-shot callbacks (such as
+	// router settleAfter) notified if the frame overruns its refresh budget.
+	latchedFrame  bool
+	frameOverruns []func(time.Duration)
 	// tracks are the ScrollStates bound to containers of the window,
 	// which it scrolls once laid out and writes once presented
 	// (scrollstate.go): nil until TrackScroll, so that apps without it
@@ -1104,6 +1109,17 @@ func (e *engine) outOfSight() bool {
 	return ok && h.occluded()
 }
 
+// isInert reports whether id sits inside an inert root (such as a page
+// peeking beneath or sliding away during a router transition).
+func (e *engine) isInert(id nodeID) bool {
+	for _, root := range e.inertRoots {
+		if e.within(id, root) {
+			return true
+		}
+	}
+	return false
+}
+
 // dirty reports whether the next frame has anything to lay out or paint:
 // a fixed-size box to lay out anew in place (tightDirty) too, which marks
 // nothing above it.
@@ -1182,6 +1198,7 @@ func (e *engine) frame(now time.Time) {
 		// DisableAnimations lasts until the next frame, this one.
 		e.instant = false
 		e.themeFades = e.themeFades[:0]
+		e.finishLatched(now)
 		return
 	}
 	e.fstats.lap(phaseAnimate)
@@ -1236,12 +1253,16 @@ func (e *engine) frame(now time.Time) {
 	// and how many bindings had run by then.
 	hovered, effects := false, 0
 	if e.moved != e.hoverMoved {
-		// What moved, as a list scrolling, brought another element under
-		// the pointer: the frame paints it hovering, not the one it left.
-		// What that changes, as a button showing on the row, lays out.
-		hovered, effects = true, reactive.ReadStats().Effects
-		e.rehover()
-		e.layout()
+		if e.pointerIn && e.pressed == 0 || e.hoverLost {
+			// What moved, as a list scrolling, brought another element under
+			// the pointer: the frame paints it hovering, not the one it left.
+			// What that changes, as a button showing on the row, lays out.
+			hovered, effects = true, reactive.ReadStats().Effects
+			e.rehover()
+			e.layout()
+		} else {
+			e.hoverMoved = e.moved
+		}
 	}
 	if e.refileHover != nil && e.refileHover() {
 		if e.closing {
@@ -1270,6 +1291,7 @@ func (e *engine) frame(now time.Time) {
 		// several of them runs once, seeing them all as shown.
 		e.handle(e.afterPresent)
 	}
+	e.finishLatched(now)
 	// The frame frees what was retired, a tidy asked out of sight too:
 	// the window idles as a window that showed all along.
 	e.tidyAsked = false
@@ -1283,6 +1305,8 @@ func (e *engine) frame(now time.Time) {
 		// element went. A frame that changed nothing hit-testing reads
 		// skips rehover completely (#3302).
 		e.rehover()
+	} else if e.moved != e.hoverMoved {
+		e.hoverMoved = e.moved
 	}
 	if d, ok := e.gesture.(*dragger); ok {
 		d.reover()
@@ -1298,6 +1322,31 @@ func (e *engine) frame(now time.Time) {
 		e.insp.frameEnd()
 	}
 	e.fstats.end(e)
+}
+
+// finishLatched shifts tracks whose first latched frame overran the refresh
+// interval so Frame 2 begins smoothly from when Frame 1 actually finished.
+func (e *engine) finishLatched(frameStart time.Time) {
+	if !e.latchedFrame && len(e.frameOverruns) == 0 {
+		return
+	}
+	var overrun time.Duration
+	if after := e.clock(); after.Sub(frameStart) > e.frameInterval() {
+		overrun = after.Sub(frameStart)
+	}
+	if e.latchedFrame {
+		e.latchedFrame = false
+		if e.motion != nil {
+			e.motion.shiftLatched(e, overrun)
+		}
+	}
+	if len(e.frameOverruns) > 0 {
+		fns := e.frameOverruns
+		e.frameOverruns = e.frameOverruns[:0]
+		for _, fn := range fns {
+			fn(overrun)
+		}
+	}
 }
 
 // focusGone tells what follows the focus that the node holding it went

@@ -453,9 +453,9 @@ type Renderer struct {
 	formats [2]formatState
 	cur     *formatState
 	// wide tells that frames show the colors of scenes outside the sRGB
-	// gamut, and layerWide that the layer's drawables hold them; wideErr
-	// is why they cannot.
-	wide, layerWide bool
+	// gamut, and layerWide that the layer's drawables hold them; layerEDR
+	// tracks CAMetalLayer.wantsExtendedDynamicRangeContent for HDR video.
+	wide, layerWide, layerEDR bool
 	layerReadable   bool
 	// layerOpaque says the layer is marked opaque, and opaqueBefore that
 	// the last frame rendered could have been (setLayerOpaque).
@@ -782,9 +782,36 @@ func (r *Renderer) setLayerWide(on bool) (changed bool) {
 	send(tx, "setDisableActions:", 1)
 	send(r.layer, "setPixelFormat:", format)
 	send(r.layer, "setColorspace:", space)
+	if !on && r.layerEDR && respondsTo(r.layer, "setWantsExtendedDynamicRangeContent:") {
+		send(r.layer, "setWantsExtendedDynamicRangeContent:", 0)
+		r.layerEDR = false
+	}
 	send(tx, "commit")
 	flushTransactions()
 	r.layerWide = on
+	return true
+}
+
+// setLayerEDR toggles CAMetalLayer.wantsExtendedDynamicRangeContent so HDR
+// video frames can display highlights above SDR white on EDR/XDR screens.
+func (r *Renderer) setLayerEDR(on bool) bool {
+	if !r.layerWide {
+		on = false
+	}
+	if r.layerEDR == on || r.layer == 0 || !respondsTo(r.layer, "setWantsExtendedDynamicRangeContent:") {
+		return false
+	}
+	tx := class("CATransaction")
+	send(tx, "begin")
+	send(tx, "setDisableActions:", 1)
+	v := uintptr(0)
+	if on {
+		v = 1
+	}
+	send(r.layer, "setWantsExtendedDynamicRangeContent:", v)
+	send(tx, "commit")
+	flushTransactions()
+	r.layerEDR = on
 	return true
 }
 
@@ -1138,7 +1165,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		}
 		// None for Metal: its pixels, as any image's.
 	}
-	if s := img.Surface; s != nil && (s.Native != 0 || s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil) {
+	if s := img.Surface; s != nil && (s.Native != 0 || (s.Format == scene.SurfaceNV12 || s.Format == scene.SurfaceP010) && s.Planes[1].Pix != nil) {
 		return r.surfaceTexture(img, s)
 	}
 	t := r.images[img.ID()]
@@ -1646,11 +1673,14 @@ func (r *Renderer) begin(cb, target id, load uintptr, s *scene.Scene, b *gpu.Bui
 		r.checked = true
 	}
 	send(enc, "setRenderPipelineState:", r.cur.pipeline)
-	// The frame's size, and whether its target keeps colors outside the
-	// sRGB gamut.
-	globals := [4]float32{float32(s.Width), float32(s.Height), 0, 0}
+	// The frame's size, whether its target keeps colors outside sRGB, and
+	// EDR headroom (>1.0 when extended dynamic range is active for HDR video).
+	globals := [4]float32{float32(s.Width), float32(s.Height), 0, 1}
 	if b.Wide {
 		globals[2] = 1
+		if r.layerEDR {
+			globals[3] = 2.5
+		}
 	}
 	send(enc, "setVertexBytes:length:atIndex:", uintptr(unsafe.Pointer(&globals[0])), unsafe.Sizeof(globals), 1)
 	send(enc, "setFragmentBytes:length:atIndex:", uintptr(unsafe.Pointer(&globals[0])), unsafe.Sizeof(globals), 1)
@@ -1971,6 +2001,7 @@ func (r *Renderer) render(s *scene.Scene) error {
 		r.cur = &r.formats[1]
 	}
 	changed := r.setLayerWide(r.wide)
+	changed = r.setLayerEDR(r.wide && s.HasHDRSurface()) || changed
 	changed = r.setLayerReadable(len(s.Effects) > 0) || changed
 	r.setLayerOpaque(opaque)
 	changed = r.fit(s.Width, s.Height, scale) || changed

@@ -1217,7 +1217,7 @@ func (ed *editor) paintGutterLine(p *ui.Painter, r ui.Rect, f *frame, line int, 
 		if active && ct.ActiveLineGutter.A > 0 {
 			ed.fillGutter(p, gutter, ct.ActiveLineGutter)
 		}
-		numRight := r.X + ed.gutterW - 4 - v.charWidth*0.5
+		numRight := r.X + ed.gutterW - ed.gutterNumberInset()
 		if ed.o.folding && ed.o.decor == nil {
 			numRight -= lh * 0.8
 		}

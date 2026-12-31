@@ -118,7 +118,7 @@ func loadKeyframes() error {
 			case image == 0:
 				d.err = errors.New("video: the decoder gave no picture")
 			default:
-				d.img, d.err = copyPicture(image)
+				d.img, d.err = copyPicture(image, 0)
 			}
 		})
 	})

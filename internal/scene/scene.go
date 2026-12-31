@@ -418,6 +418,34 @@ type Scene struct {
 	keptSpare       []KeptRun // KeepSame's
 }
 
+// HasWideSurface reports whether any image in s carries a wide-gamut or HDR
+// video surface (Display P3, BT.2020, PQ, or HLG).
+func (s *Scene) HasWideSurface() bool {
+	if s == nil {
+		return false
+	}
+	for _, img := range s.Images {
+		if img != nil && img.Surface.IsWideColor() {
+			return true
+		}
+	}
+	return false
+}
+
+// HasHDRSurface reports whether any image in s carries an HDR transfer
+// function (PQ or HLG) that benefits from Extended Dynamic Range (EDR).
+func (s *Scene) HasHDRSurface() bool {
+	if s == nil {
+		return false
+	}
+	for _, img := range s.Images {
+		if img != nil && img.Surface.IsHDR() {
+			return true
+		}
+	}
+	return false
+}
+
 // KeptRun is a run of the ops of a scene copied from the one painted
 // before it (Scene.Kept): ops At to At+N of the scene, From to From+N of
 // the other.

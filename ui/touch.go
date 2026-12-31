@@ -108,6 +108,13 @@ const (
 	// Android's indicator comes as far instead (swipeRefreshPull,
 	// refreshDistance).
 	refreshPull = 60
+	// refreshDisarm is the pull-back hysteresis (DIPs) below refreshPull
+	// required to disarm an armed pull, preventing haptic jitter around the
+	// threshold.
+	refreshDisarm = 8
+	// refreshArmPop is the duration of the subtle scale pop when a pull
+	// crosses refreshPull and arms.
+	refreshArmPop = 180 * time.Millisecond
 )
 
 // touchExt is what an element does with fingers beyond the pointer's
@@ -117,6 +124,8 @@ type touchExt struct {
 	// drags is the way its OnPointer follows a finger (DragAxis);
 	// onPinch hears two fingers pinch (OnPinch).
 	drags panAxes
+	// dragWhen dynamically gates drags (DragAxisWhen); nil means always on.
+	dragWhen func() bool
 	// dragWhere says where it follows one whichever way (DragWhere).
 	dragWhere func(x, y float32) bool
 	// dragAxis says DragAxis gave drags, which a mouse then follows too.
@@ -157,6 +166,16 @@ func (el Element) DragAxis(axes ...style.Axis) Element {
 		t := e.touchOf(id)
 		t.dragAxis = true
 		t.drags = dragPanAxes(axes)
+		t.dragWhen = nil
+	}
+	return el
+}
+
+// DragAxisWhen is DragAxis active only while fn reports true.
+func (el Element) DragAxisWhen(fn func() bool, axes ...style.Axis) Element {
+	el.DragAxis(axes...)
+	if id := el.node(); id != 0 {
+		el.c.e.touchOf(id).dragWhen = fn
 	}
 	return el
 }
@@ -306,8 +325,13 @@ type overState struct {
 	barsUntil time.Time
 	// fired says a pull refreshed, as the finger lifted; thrown that a
 	// fling took it past its ends, not a finger, which shows no pull to
-	// refresh's indicator.
-	fired, thrown bool
+	// refresh's indicator. armed tracks whether the current pull crossed
+	// refreshPull (so the threshold haptic fires once per pull and the
+	// indicator shows an armed pop); wasRefreshing keeps the spinner
+	// spinning while fading out during post-refresh spring-back.
+	fired, thrown        bool
+	armed, wasRefreshing bool
+	armedAt              time.Time
 	// layer caches the container's unstretched content in a temporary GPU
 	// canvas while Android's overscroll stretch is active, so stretch
 	// frames composite one transformed quad instead of re-rasterizing
@@ -523,20 +547,32 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 	switch ev.Kind {
 	case platform.PointerDown:
 		f.stopTimers()
+		f.tx.caretArmed = false
 		*t = touchPan{down: true, x0: x, y0: y, lx: x, ly: y, aimX: t.aimX, aimY: t.aimY}
 		t.sample(f.now(), ev.TouchTime, x, y)
-		if h := f.handleAt(x, y); h != handleNone {
-			// A text handle takes the finger before what is under it;
-			// the edit menu goes while it drags.
-			f.holdHandle(h)
-			return true
+		if ev.Clicks <= 1 {
+			if h := f.handleAt(x, y); h != handleNone {
+				// A text handle takes the finger before what is under it;
+				// the edit menu goes while it drags. Multi-taps (double/triple
+				// tap on a short selected word) must pass through so the
+				// handles' reach never swallows progressive selection.
+				f.holdHandle(h)
+				return true
+			}
+			if offY, ok := f.canGrabCaret(x, y); ok {
+				// On iOS, touching near the focused caret arms direct caret
+				// dragging once movement passes touch slop, without swallowing
+				// single-tap edit menu toggling or multi-tap selection.
+				f.tx.caretArmed = true
+				f.tx.caretOffsetY = offY
+			}
 		}
 		if overscrollKind == overscrollStretch {
 			if id, _ := f.panTarget(x, y, panY); id != 0 && f.pulls(id) && f.atStart(id, panY) {
 				t.swipeTarget = id
 			}
 		}
-		f.textDown()
+		f.textDown(x, y, max(ev.Clicks, 1))
 		f.catchBounces()
 		if f.fl.on {
 			// A finger stops content flinging, and taps nothing.
@@ -607,16 +643,31 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 				if t.edgeRTL {
 					d = -d
 				}
-				f.back.to(d / e.width)
+				f.back.to(edgeSwipeDistance(d, f.slop()) / e.width)
 			}
 			return true
 		}
 		if !t.panning {
 			dx, dy := x-t.x0, y-t.y0
 			if math.Hypot(float64(dx), float64(dy)) < float64(f.slop()) {
-				return t.waiting || t.grabs
+				return t.waiting || t.grabs || f.tx.caretArmed ||
+					(e.pressed != 0 && e.n(e.pressed).flags&flagTextInput != 0 && !f.follows(e.pressed))
 			}
 			f.stopHold()
+			if f.tx.caretArmed {
+				offY := f.tx.caretOffsetY
+				f.tx.caretArmed = false
+				if t.waiting {
+					t.waiting = false
+					f.stopTimers()
+					f.unhover()
+				} else {
+					f.cancelPress()
+				}
+				if f.beginCaretDrag(x, y, offY, false) {
+					return true
+				}
+			}
 			axis := panY
 			if abs32(dx) > abs32(dy) {
 				axis = panX
@@ -629,7 +680,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 					if t.edgeRTL {
 						d = -d
 					}
-					f.back.to(d / e.width)
+					f.back.to(edgeSwipeDistance(d, f.slop()) / e.width)
 				}
 				return true
 			}
@@ -690,9 +741,10 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 		if !t.down {
 			return false
 		}
+		f.tx.caretArmed = false
 		if f.tx.held != handleNone {
 			t.down = false
-			f.releaseHandle()
+			f.releaseHandle(ev.Canceled || ev.Kind == platform.PointerCancel)
 			return true
 		}
 		if ev.Canceled || ev.Kind == platform.PointerCancel {
@@ -773,11 +825,16 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			vy = 0
 		}
 		if o := f.overOf(was.target); o != nil && o.raw != ([2]float32{}) {
+			wasArmed := o.armed
+			o.armed = false
 			if tx := e.ext[was.target]; tx != nil && tx.more.touch != nil && tx.more.touch.refreshing != nil &&
 				(overscrollKind != overscrollStretch || was.swipeTarget == was.target) &&
 				-o.over[1] >= refreshDistance() && !tx.more.touch.refreshing.Peek() {
 				o.fired = true
-				f.haptic("light")
+				o.wasRefreshing = true
+				if !wasArmed {
+					f.haptic("light")
+				}
 				r := tx.more.touch
 				e.handle(func() {
 					r.refreshing.Set(true)
@@ -899,13 +956,17 @@ func (f *fingers) stopHold() {
 func (f *fingers) cancel() {
 	was := f.t
 	f.t = touchPan{}
+	f.tx.caretArmed = false
 	f.stopTimers()
 	if was.edge && f.back != nil {
 		f.back.giveUp()
 	}
 	f.releaseCaught(&was)
-	if was.panning && f.overOf(was.target) != nil {
-		f.startBounce(was.target, 0, 0)
+	if was.panning {
+		if o := f.overOf(was.target); o != nil {
+			o.armed = false
+			f.startBounce(was.target, 0, 0)
+		}
 	}
 	if was.selecting {
 		// The selection stays as the finger left it.
@@ -936,13 +997,33 @@ func (f *fingers) releaseCaught(was *touchPan) {
 // Nor does an editor that scrolls what it draws itself (scrollsItself), or
 // what says where it follows one (DragWhere, which dragsWhere asks as the
 // finger lands), unless it says which way its OnPointer does (DragAxis).
+func (f *fingers) dragActive(t *touchExt) bool {
+	if t == nil || t.drags == 0 {
+		return false
+	}
+	if t.dragWhen == nil {
+		return true
+	}
+	var on bool
+	f.e.handle(func() { on = t.dragWhen() })
+	return on
+}
+
 func (f *fingers) follows(id nodeID) bool {
 	xe := f.e.ext[id]
 	if xe == nil || xe.more.onPointer == nil || xe.fingerPans {
 		return false
 	}
 	t := xe.more.touch
-	return t != nil && t.drags != 0 || !f.scrollsItself(id) && (t == nil || t.dragWhere == nil)
+	if f.dragActive(t) {
+		return true
+	}
+	if f.e.n(id).flags&flagTextInput != 0 && (t == nil || t.dragWhere == nil) {
+		// On touchscreens, quick swipes over a text input should scroll or
+		// ignore rather than performing desktop mouse drag-selection.
+		return false
+	}
+	return !f.scrollsItself(id) && (t == nil || t.dragWhere == nil)
 }
 
 // pressedAt returns the element that a finger pressing at x, y presses, as
@@ -1180,7 +1261,7 @@ func (f *fingers) drags(id nodeID, x, y float32, axis panAxes) bool {
 	if !f.follows(id) {
 		return false
 	}
-	if xe := e.ext[id]; xe.more.touch != nil && xe.more.touch.drags != 0 {
+	if xe := e.ext[id]; f.dragActive(xe.more.touch) {
 		return xe.more.touch.drags&axis != 0
 	}
 	if target, _ := f.panTarget(x, y, axis); target != 0 {
@@ -1213,7 +1294,7 @@ func (f *fingers) dragAlong(x, y float32, axis panAxes, toward float32) nodeID {
 		if e.disabledIn(id, 0) {
 			return 0
 		}
-		if xe := e.ext[id]; xe != nil && xe.more.touch != nil && xe.more.touch.drags&axis != 0 && xe.more.onPointer != nil {
+		if xe := e.ext[id]; xe != nil && f.dragActive(xe.more.touch) && xe.more.touch.drags&axis != 0 && xe.more.onPointer != nil {
 			return id
 		}
 		if v, h := f.scrollsAlong(id); axis == panY && v || axis == panX && h {
@@ -1467,11 +1548,17 @@ func (f *fingers) panAxis(id nodeID, axis int, d float32, momentum bool) bool {
 		if n := raw + d; n*raw > 0 {
 			o.raw[axis] = n
 			f.setOver(id, o, axis)
+			if axis == 1 && !momentum {
+				f.updatePullArmed(id, o)
+			}
 			return true
 		} else {
 			d = n
 			o.raw[axis] = 0
 			f.setOver(id, o, axis)
+			if axis == 1 && !momentum {
+				f.updatePullArmed(id, o)
+			}
 		}
 	}
 	xe := e.x(id)
@@ -1513,7 +1600,37 @@ func (f *fingers) panAxis(id nodeID, axis int, d float32, momentum bool) bool {
 	o.raw[axis] = left
 	o.thrown = false
 	f.setOver(id, o, axis)
+	if axis == 1 && !momentum {
+		f.updatePullArmed(id, o)
+	}
 	return true
+}
+
+// updatePullArmed tracks whether an active vertical pull has crossed
+// refreshPull, playing one light haptic at threshold crossing (with
+// refreshDisarm hysteresis on pull-back) so the user gets immediate tactile
+// confirmation before lifting their finger.
+func (f *fingers) updatePullArmed(id nodeID, o *overState) {
+	if !f.pulls(id) || o.thrown {
+		o.armed = false
+		return
+	}
+	if f.refreshHold(id) != 0 {
+		o.armed = false
+		o.wasRefreshing = true
+		return
+	}
+	pulled := -o.over[1]
+	if pulled > 0 {
+		o.wasRefreshing = false
+	}
+	if !o.armed && pulled >= refreshPull {
+		o.armed = true
+		o.armedAt = f.now()
+		f.haptic("light")
+	} else if o.armed && pulled < refreshPull-refreshDisarm {
+		o.armed = false
+	}
 }
 
 // canOverscroll reports whether a finger takes id past its ends along
@@ -1792,7 +1909,22 @@ func (f *fingers) tick(now time.Time) bool {
 				f.e.mark(id, dirtyPaint)
 			}
 		}
-		if o.over[1] < 0 && (f.refreshHold(id) != 0 || o.swipe.fading(now)) {
+		if f.refreshHold(id) != 0 && o.over[1] < 0 {
+			o.wasRefreshing = true
+			f.e.mark(id, dirtyPaint)
+			moving = true
+		} else if o.wasRefreshing {
+			if o.over[1] < 0 {
+				f.e.mark(id, dirtyPaint)
+				moving = true
+			} else {
+				o.wasRefreshing = false
+			}
+		} else if o.over[1] < 0 && o.swipe.fading(now) {
+			f.e.mark(id, dirtyPaint)
+			moving = true
+		}
+		if o.armed && !o.armedAt.IsZero() && now.Sub(o.armedAt) < refreshArmPop {
 			f.e.mark(id, dirtyPaint)
 			moving = true
 		}
@@ -1999,6 +2131,19 @@ func (f *fingers) longPress() {
 	case xe != nil && xe.more.touch != nil && xe.more.touch.onLongPress != nil:
 		e.handle(xe.more.touch.onLongPress)
 	case e.n(id).flags&flagTextInput != 0:
+		if overscrollKind == overscrollBounce && f.isEditableTextInput(id) {
+			// On iOS, long-pressing inside an editable text input activates
+			// the magnifier loupe and free 2D caret dragging (matching native
+			// UITextView), while double-tap selects words and read-only text
+			// keeps long-press word selection.
+			e.ptr = PointerTouch
+			e.countAt, e.countBase = 0, 0
+			e.pointerDown(p, 0, 1, e.mods)
+			f.cancelPress()
+			if f.beginCaretDrag(p.X, p.Y, 0, true) {
+				break
+			}
+		}
 		// A word chosen, as a double click does, with its handles and
 		// the system's edit menu; the press goes on while the finger
 		// stays down so moving extends the selection. Its two clicks
@@ -2036,6 +2181,12 @@ func (f *fingers) haptic(kind string) {
 		if s, ok := h.conn.Surface.(platform.TouchSurface); ok {
 			s.Haptic(kind)
 		}
+		return
+	}
+	if h, ok := f.e.host.(interface{ touchSurface() platform.TouchSurface }); ok {
+		if s := h.touchSurface(); s != nil {
+			s.Haptic(kind)
+		}
 	}
 }
 
@@ -2059,6 +2210,19 @@ func (f *fingers) edgeSwipeRTL() bool {
 		}
 	}
 	return e.rtl
+}
+
+// edgeSwipeDistance ramps the initial drag past slop smoothly from 0 so
+// crossing the touch-slop threshold does not snap the page forward by slop
+// DIPs, then catches up to exact 1:1 finger tracking by 3*slop.
+func edgeSwipeDistance(d, slop float32) float32 {
+	if d <= slop {
+		return 0
+	}
+	if slop > 0 && d < 3*slop {
+		return 1.5 * (d - slop)
+	}
+	return d
 }
 
 // startEdgeSwipe starts iOS's swipe back from the screen's edge, the left
@@ -2235,7 +2399,11 @@ func (f *fingers) paint(p *Painter, id nodeID, box Rect) {
 	}
 	pulled := -o.over[1]
 	spinning := f.refreshHold(id) != 0
-	if o.thrown && !spinning {
+	if spinning {
+		o.wasRefreshing = true
+	}
+	dismissing := !spinning && o.wasRefreshing
+	if o.thrown && !spinning && !dismissing {
 		return
 	}
 	if overscrollKind == overscrollStretch {
@@ -2259,12 +2427,25 @@ func (f *fingers) paint(p *Painter, id nodeID, box Rect) {
 	const spokes = 12
 	progress := min(max((pulled-6)/(refreshPull-6), 0), 1)
 	lead := 0
-	if spinning {
+	if spinning || dismissing {
 		lead = int(f.now().UnixMilli()/75) % spokes
 	}
 	scale := float32(1)
-	if !spinning {
-		scale = 0.8 + 0.2*progress
+	baseAngle := float64(0)
+	if dismissing {
+		scale = 0.55 + 0.45*alpha
+	} else if !spinning {
+		scale = 0.78 + 0.22*progress
+		if o.armed {
+			if !o.armedAt.IsZero() {
+				if u := float64(f.now().Sub(o.armedAt)) / float64(refreshArmPop); u >= 0 && u < 1 {
+					scale *= 1 + float32(0.14*math.Sin(math.Pi*u)*(1-u))
+				}
+			}
+			if pulled > refreshPull {
+				baseAngle = float64(pulled-refreshPull) * 0.015
+			}
+		}
 	}
 	spokeW := float32(2.0) * scale
 	rInner := float32(4.6) * scale
@@ -2274,8 +2455,11 @@ func (f *fingers) paint(p *Painter, id nodeID, box Rect) {
 	c := p.e.theme.TextMuted
 	for i := range spokes {
 		var a float32
-		if spinning {
+		if spinning || dismissing {
 			a = 0.92 - float32((lead-i+spokes)%spokes)/spokes*0.74
+			if dismissing {
+				a *= alpha
+			}
 		} else {
 			if progress <= 0 {
 				continue
@@ -2285,9 +2469,13 @@ func (f *fingers) paint(p *Painter, id nodeID, box Rect) {
 			if progress < threshold {
 				continue
 			}
-			a = min((progress-threshold)*spokes, 1) * (0.25 + 0.65*alpha)
+			peak := float32(0.25 + 0.65*alpha)
+			if o.armed {
+				peak = 0.95
+			}
+			a = min((progress-threshold)*spokes, 1) * peak
 		}
-		angle := float64(i) * 2 * math.Pi / spokes
+		angle := baseAngle + float64(i)*2*math.Pi/spokes
 		sin, cos := math.Sincos(angle)
 		s, co := float32(sin), float32(cos)
 		p.Transform(Matrix{A: co, B: s, C: -s, D: co, X: cx, Y: cy}, func() {

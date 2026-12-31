@@ -94,6 +94,8 @@ type options struct {
 	scrollMarks                    []ScrollMark
 	// minDigits is how many digits the gutter has room for at least.
 	minDigits int
+	// compactGutter tightens the line-number gutter padding for narrow mobile viewports.
+	compactGutter bool
 	// gutterPad is the space after the gutter: zero uses the default,
 	// a negative value none.
 	gutterPad float32
@@ -1240,12 +1242,23 @@ func (ed *editor) numbersOn() bool {
 	return (ed.o.lineNumbers != LineNumbersOff) != ed.toggledNumbers
 }
 
+func (ed *editor) gutterNumberInset() float32 {
+	if ed.o.compactGutter {
+		return 2 + ed.view.charWidth*0.35
+	}
+	return 4 + ed.view.charWidth*0.5
+}
+
 func (ed *editor) gutterWidth() float32 {
 	v := &ed.view
 	w := float32(0)
 	if ed.numbersOn() {
 		digits := max(ed.o.minDigits, len(strconv.Itoa(v.text.LineCount())))
-		w += float32(digits)*v.charWidth + v.charWidth*1.5
+		if ed.o.compactGutter {
+			w += float32(digits)*v.charWidth + v.charWidth*0.65
+		} else {
+			w += float32(digits)*v.charWidth + v.charWidth*1.5
+		}
 	}
 	if ed.o.folding && ed.o.decor == nil {
 		w += v.lineHeight * 0.8
@@ -1258,11 +1271,19 @@ func (ed *editor) gutterWidth() float32 {
 	}
 	w += ed.markWidth()
 	if w > 0 {
-		w += 4
+		if ed.o.compactGutter {
+			w += 2
+		} else {
+			w += 4
+		}
 	}
 	if ed.o.decor != nil {
 		// Room for the change bars at the gutter's left edge.
-		w += 6
+		if ed.o.compactGutter {
+			w += 4
+		} else {
+			w += 6
+		}
 	}
 	return float32(math.Ceil(float64(w)))
 }

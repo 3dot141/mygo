@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"slices"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -9,13 +10,16 @@ import (
 // NativeQuickInputSpec configures a native iOS 26+ Liquid Glass floating button
 // that morphs into an expanded native UITextField glass capsule on tap.
 type NativeQuickInputSpec struct {
-	Symbol      string
-	Label       string
-	Placeholder func() string
-	ActionOnly  bool // When true, renders the same iOS 26 UIGlassEffect interactive circle button and fires OnOpen on tap without expanding into a text input.
-	OnSubmit    func(text string)
-	OnOpen      func()
-	OnExpanded  func(expanded bool)
+	Symbol       string
+	IconPNG      []byte  // Optional custom icon PNG bytes (used instead of Symbol when non-empty).
+	IconTemplate bool    // When true, tint IconPNG with system label color (for monochrome SVGs); when false, render original colors.
+	IconSize     float32 // Optional custom icon size in pt (<=0 defaults to 24pt).
+	Label        string
+	Placeholder  func() string
+	ActionOnly   bool // When true, renders the same iOS 26 UIGlassEffect interactive circle button and fires OnOpen on tap without expanding into a text input.
+	OnSubmit     func(text string)
+	OnOpen       func()
+	OnExpanded   func(expanded bool)
 }
 
 // NativeQuickInputSupported reports whether the surface supports native Liquid
@@ -162,7 +166,7 @@ func (nq *nativeQuickInputs) place() {
 
 	var list []platform.NativeQuickInputPlacement
 	for _, ne := range elems {
-		if !e.alive(ne.id, ne.gen) || !e.shown(ne.id) || !e.n(ne.id).painted {
+		if !e.alive(ne.id, ne.gen) || !e.shown(ne.id) || !e.n(ne.id).painted || e.isInert(ne.id) {
 			continue
 		}
 		b := e.absRect(ne.id)
@@ -185,14 +189,17 @@ func (nq *nativeQuickInputs) place() {
 			ph = ne.spec.Placeholder()
 		}
 		list = append(list, platform.NativeQuickInputPlacement{
-			AnchorID:    ne.anchorID,
-			Frame:       rectF(b),
-			Clip:        rectF(clip),
-			Covers:      covers,
-			Symbol:      ne.spec.Symbol,
-			Label:       ne.spec.Label,
-			Placeholder: ph,
-			ActionOnly:  ne.spec.ActionOnly,
+			AnchorID:     ne.anchorID,
+			Frame:        rectF(b),
+			Clip:         rectF(clip),
+			Covers:       covers,
+			Symbol:       ne.spec.Symbol,
+			Label:        ne.spec.Label,
+			Placeholder:  ph,
+			ActionOnly:   ne.spec.ActionOnly,
+			IconPNG:      ne.spec.IconPNG,
+			IconTemplate: ne.spec.IconTemplate,
+			IconSize:     ne.spec.IconSize,
 		})
 	}
 	e.windowNativeQuickInputs(list)
@@ -212,5 +219,8 @@ func sameNativeQuickInputPlacement(a, b platform.NativeQuickInputPlacement) bool
 		a.Label == b.Label &&
 		a.Placeholder == b.Placeholder &&
 		a.ActionOnly == b.ActionOnly &&
+		a.IconTemplate == b.IconTemplate &&
+		a.IconSize == b.IconSize &&
+		bytes.Equal(a.IconPNG, b.IconPNG) &&
 		slices.Equal(a.Covers, b.Covers)
 }

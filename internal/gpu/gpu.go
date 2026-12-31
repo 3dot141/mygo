@@ -621,7 +621,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 			var tex uintptr
 			// A video frame sampled as its planes draws unblurred: the
 			// passes blurring an image read its texture as RGBA.
-			yuv := img.Surface != nil && img.Surface.Format == scene.SurfaceNV12 && b.Chroma != nil
+			yuv := img.Surface != nil && (img.Surface.Format == scene.SurfaceNV12 || img.Surface.Format == scene.SurfaceP010) && b.Chroma != nil
 			if op.Blur > 0 && b.BlurredImage != nil && !yuv {
 				// The image's area blurred, which the op samples.
 				bk := scene.ImageBlur(scene.ImageArea(op.Src, img.W, img.H), op.Blur)
@@ -642,9 +642,20 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 				gray = 1
 			}
 			b.chroma = 0
+			var videoColor [4]float32
 			if yuv {
 				if b.chroma = b.Chroma(img); b.chroma != 0 {
 					gray = ImageYUV + float32(img.Surface.Matrix) + ImageYUVGray*gray
+					p010 := float32(0)
+					if img.Surface.Format == scene.SurfaceP010 {
+						p010 = 1
+					}
+					videoColor = [4]float32{
+						float32(img.Surface.Transfer),
+						float32(img.Surface.Primaries),
+						p010,
+						img.Surface.RefWhiteNits(),
+					}
 				}
 			}
 			if op.Pixelated {
@@ -676,7 +687,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 					in.Color = tint
 					in.Color2 = [4]float32{}
 					in.Border = [4]float32{}
-					in.Grad = [4]float32{}
+					in.Grad = videoColor
 					in.UV = uv
 					in.Clip = [4]float32{cur.rect.X, cur.rect.Y, cur.rect.W, cur.rect.H}
 					in.ClipRadii = cur.radii
@@ -710,6 +721,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 					Rect:   rect(op.Rect),
 					Radii:  radii,
 					Color:  tint,
+					Grad:   videoColor,
 					UV:     uv,
 					Params: [4]float32{4, gray, nearest, opacity(op.Opacity)},
 				}

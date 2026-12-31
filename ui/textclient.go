@@ -102,6 +102,19 @@ type clientEditor struct {
 	c   TextInputClient
 }
 
+// textHandleColorer is an optional interface implemented by TextInputClients
+// (such as richtext editors) that customize their caret/selection handle color.
+type textHandleColorer interface {
+	HandleColor() style.Color
+}
+
+func (a *clientEditor) handleColor() style.Color {
+	if hc, ok := a.c.(textHandleColorer); ok {
+		return hc.HandleColor()
+	}
+	return style.Color{}
+}
+
 // client returns the client while its element has the focus, and input
 // methods may edit it.
 func (a *clientEditor) client() TextInputClient {

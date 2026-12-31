@@ -248,6 +248,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         Go.send(Event.active(active: true))
         if UIApplication.shared.supportsMultipleScenes { Go.send(Event.windowFront(id: ownWindow)) }
+        Host.shared.root.sceneDidBecomeActive()
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
@@ -326,6 +327,7 @@ final class RootViewController: UIViewController, UIScrollViewDelegate {
         ])
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(keyboardChanged(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        nc.addObserver(self, selector: #selector(keyboardDidChange(_:)), name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
         nc.addObserver(self, selector: #selector(keyboardChanged(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
         nc.addObserver(self, selector: #selector(settingsChanged), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
         nc.addObserver(self, selector: #selector(settingsChanged), name: UIContentSizeCategory.didChangeNotification, object: nil)
@@ -360,7 +362,10 @@ final class RootViewController: UIViewController, UIScrollViewDelegate {
 
         let animate = duration > 0 && !UIAccessibility.isReduceMotionEnabled
         if animate && isKeyboardAnimating && target == keyboardTo { return }
-        if !isKeyboardAnimating && target == keyboardFrame { return }
+        if !isKeyboardAnimating && target == keyboardFrame {
+            for w in Host.shared.windows.values { w.reportSize() }
+            return
+        }
 
         var from = keyboardFrame ?? away(target)
         // After a rotation, the previous frame may be in the old orientation's
@@ -429,6 +434,45 @@ final class RootViewController: UIViewController, UIScrollViewDelegate {
         keyboardSettling = settled
         let settleDelay = max(duration > 0 ? duration : 0.25, keyboardDuration) + 0.1
         DispatchQueue.main.asyncAfter(deadline: .now() + settleDelay, execute: settled)
+    }
+
+    /// Reconciles the final keyboard frame once UIKit finishes a transition
+    /// (including third-party keyboards re-attaching after an app switch).
+    @objc func keyboardDidChange(_ n: Notification) {
+        var target = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+        if let t = target, t.isEmpty || t.minY >= screenHeight { target = nil }
+        if isKeyboardAnimating && target != keyboardTo { return }
+        keyboardSettling?.cancel()
+        keyboardSettling = nil
+        isKeyboardAnimating = false
+        keyboardSpring = nil
+        keyboardFrom = nil
+        keyboardTo = target
+        keyboardFrame = target
+        for w in Host.shared.windows.values { w.reportSize() }
+    }
+
+    /// Re-syncs keyboard insets when a scene becomes active, catching frames
+    /// delivered while the scene was still foregroundInactive or suspended.
+    func sceneDidBecomeActive() {
+        if isKeyboardAnimating {
+            let elapsed = CACurrentMediaTime() - keyboardStart
+            if elapsed >= keyboardDuration {
+                keyboardSettling?.cancel()
+                keyboardSettling = nil
+                isKeyboardAnimating = false
+                keyboardSpring = nil
+                setKeyboard(keyboardTo)
+                _ = keyboardFollowsGuide()
+            } else {
+                for w in Host.shared.windows.values {
+                    (w as? SurfaceWindow)?.requestFrame()
+                }
+            }
+        } else {
+            _ = keyboardFollowsGuide()
+        }
+        for w in Host.shared.windows.values { w.reportSize() }
     }
 
     private struct KeyboardSpring {
@@ -528,12 +572,18 @@ final class RootViewController: UIViewController, UIScrollViewDelegate {
     /// nothing of it: only a guide above that counts, and only once the
     /// keyboard's own animation is over. It reports whether it moved it.
     private func keyboardFollowsGuide() -> Bool {
-        guard keyboardSettling == nil, !isKeyboardAnimating, let frame = keyboardFrame, let screen = view.window?.screen else { return false }
+        guard keyboardSettling == nil, !isKeyboardAnimating, let screen = view.window?.screen else { return false }
         let guide = view.keyboardLayoutGuide.layoutFrame
         if guide.minY >= view.bounds.maxY - view.safeAreaInsets.bottom - 0.5 { return false }
-        let top = view.convert(CGPoint(x: 0, y: guide.minY), to: screen.coordinateSpace).y
-        if abs(top - frame.minY) <= 0.5 { return false }
-        keyboardFrame = CGRect(x: frame.minX, y: top, width: frame.width, height: screen.bounds.maxY - top)
+        let origin = view.convert(CGPoint(x: guide.minX, y: guide.minY), to: screen.coordinateSpace)
+        if let frame = keyboardFrame {
+            if abs(origin.y - frame.minY) <= 0.5 { return false }
+            keyboardFrame = CGRect(x: frame.minX, y: origin.y, width: frame.width, height: screen.bounds.maxY - origin.y)
+            return true
+        }
+        guard view.window?.windowScene?.activationState == .foregroundActive else { return false }
+        let width = guide.width > 0 ? guide.width : screen.bounds.width
+        keyboardFrame = CGRect(x: origin.x, y: origin.y, width: width, height: screen.bounds.maxY - origin.y)
         return true
     }
 
@@ -576,7 +626,22 @@ class HostWindow: UIView {
     /// user is typing in, of those an iPad may show side by side.
     private var keyboardCover: CGFloat {
         guard let frame = Host.shared.root.keyboardFrame, let w = window,
-              w.windowScene?.activationState == .foregroundActive else { return 0 }
+              let scene = w.windowScene else { return 0 }
+        switch scene.activationState {
+        case .foregroundActive:
+            break
+        case .foregroundInactive:
+            // Preserve the keyboard inset across transient single-scene
+            // transitions (willEnterForeground before sceneDidBecomeActive,
+            // app switcher, Control/Notification Center), while still keeping
+            // an inactive iPad scene uncovered when another scene is active.
+            let anotherActive = UIApplication.shared.connectedScenes.contains {
+                $0 !== scene && $0.activationState == .foregroundActive
+            }
+            if anotherActive { return 0 }
+        default:
+            return 0
+        }
         let local = convert(frame, from: w.screen.coordinateSpace)
         return max(0, bounds.maxY - local.minY)
     }

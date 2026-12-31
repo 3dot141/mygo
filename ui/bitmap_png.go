@@ -97,6 +97,9 @@ func (r *streamPNGIDATReader) remaining() int {
 // interlaced or of fewer than 8 bits a sample, and any PNG it finds
 // malformed, so that image/png decides what is an error, as DecodeBitmap's.
 func decodeBitmapScaledPNG(data []byte, maxSide int) (*scene.Image, bool) {
+	if darwinColorManaged && hasEmbeddedColorProfile(data) {
+		return nil, false
+	}
 	header, ok, err := parseStreamPNGHeader(data)
 	if !ok || err != nil {
 		return nil, false

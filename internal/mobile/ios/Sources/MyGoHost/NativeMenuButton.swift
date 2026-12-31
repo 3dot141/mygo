@@ -116,6 +116,11 @@ final class NativeMenuOverlayView: UIView {
         return nil
     }
 
+    func anchorView(for anchorID: Int) -> UIView? {
+        guard let entry = entries[anchorID], !entry.clipView.isHidden else { return nil }
+        return entry.button
+    }
+
     func apply(_ data: [UInt8], windowID: Int) {
         let specs = Self.decodeAnchors(data)
         var activeIDs = Set<Int>()

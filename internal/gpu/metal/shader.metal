@@ -411,15 +411,28 @@ float textCoverage(float a, float3 c, float contrast, float boost, float4 g) {
 
 // yuvToRGB converts the samples of a frame of video in YCbCr to RGB, as
 // scene.YUVMatrix.YUVToRGB does: m is the matrix, 0 to 2 for BT.601, 709
-// and 2020 in the limited range, plus 3 for the full range.
-float3 yuvToRGB(float y, float2 c, float m) {
+// and 2020 in the limited range, plus 3 for the full range. When p010 is
+// true, y and c come from 10-bit MSB-aligned R16Unorm/RG16Unorm textures
+// (CoreVideo x420 / xf20).
+float3 yuvToRGB(float y, float2 c, float m, bool p010) {
 	float full = m > 2.5f ? 1.0f : 0.0f;
 	float std = m - 3.0f * full;
 	float2 k = std < 0.5f ? float2(0.299f, 0.114f) : std < 1.5f ? float2(0.2126f, 0.0722f) : float2(0.2627f, 0.0593f);
-	c -= 128.0f / 255.0f;
-	if (full < 0.5f) {
-		y = (y - 16.0f / 255.0f) * (255.0f / 219.0f);
-		c *= 255.0f / 224.0f;
+	if (p010) {
+		c -= 32768.0f / 65535.0f;
+		if (full < 0.5f) {
+			y = (y - 4096.0f / 65535.0f) * (65535.0f / 56064.0f);
+			c *= 65535.0f / 57344.0f;
+		} else {
+			y *= 65535.0f / 65472.0f;
+			c *= 65535.0f / 65472.0f;
+		}
+	} else {
+		c -= 128.0f / 255.0f;
+		if (full < 0.5f) {
+			y = (y - 16.0f / 255.0f) * (255.0f / 219.0f);
+			c *= 255.0f / 224.0f;
+		}
 	}
 	float r = y + 2.0f * (1.0f - k.x) * c.y;
 	float b = y + 2.0f * (1.0f - k.y) * c.x;
@@ -493,6 +506,82 @@ float3 toLinear(float3 c) {
 float3 toSRGB(float3 c) {
 	float3 a = abs(c);
 	return sign(c) * select(1.055f * pow(a, float3(1.0f / 2.4f)) - 0.055f, a * 12.92f, a <= 0.0031308f);
+}
+
+// videoColorToSRGB decodes HDR/wide-gamut video RGB (PQ, HLG, Display P3,
+// BT.2020) into sRGB (or extended sRGB when wide is true), applying a
+// luminance-preserving highlight shoulder above knee while keeping SDR
+// diffuse white unattenuated.
+// videoColor = (transfer: 0=SDR/1=PQ/2=HLG, primaries: 0/1=709/2=P3/3=2020, p010, refWhiteNits).
+float3 videoColorToSRGB(float3 rgb, float4 videoColor, bool wide, float headroom) {
+	float transfer = videoColor.x;
+	float primaries = videoColor.y;
+	if (transfer < 0.5f && primaries < 1.5f) {
+		return rgb;
+	}
+	float refWhite = videoColor.w;
+	float3 lin;
+	if (transfer > 1.5f) {
+		// ITU-R BT.2100 HLG inverse OETF + OOTF (gamma 1.2), normalized to BT.2408 diffuse white.
+		const float a = 0.17883277f;
+		const float b = 0.28466892f;
+		const float c = 0.55991073f;
+		float3 lo = (rgb * rgb) / 3.0f;
+		float3 hi = (exp((rgb - c) / a) + b) / 12.0f;
+		float3 e = select(hi, lo, rgb <= 0.5f);
+		float ys = max(dot(e, float3(0.2627f, 0.6780f, 0.0593f)), 1e-6f);
+		lin = e * pow(ys, 0.2f) * (1000.0f / 203.0f);
+	} else if (transfer > 0.5f) {
+		// SMPTE ST 2084 (PQ) EOTF -> absolute nits -> normalized by refWhite.
+		const float m1 = 2610.0f / 16384.0f;
+		const float m2 = 2523.0f / 4096.0f * 128.0f;
+		const float c1 = 3424.0f / 4096.0f;
+		const float c2 = 2413.0f / 4096.0f * 32.0f;
+		const float c3 = 2392.0f / 4096.0f * 32.0f;
+		float3 vp = pow(max(rgb, 0.0f), float3(1.0f / m2));
+		float3 num = max(vp - c1, 0.0f);
+		float3 den = max(c2 - c3 * vp, 1e-6f);
+		float3 nits = 10000.0f * pow(num / den, float3(1.0f / m1));
+		float rw = refWhite > 1.0f ? refWhite : 203.0f;
+		lin = nits / rw;
+	} else {
+		lin = toLinear(rgb);
+	}
+	if (primaries > 2.5f) {
+		// ITU-R BT.2020 -> linear sRGB (D65)
+		lin = float3(
+			1.6604910f * lin.r - 0.5876411f * lin.g - 0.0728499f * lin.b,
+		   -0.1245505f * lin.r + 1.1328999f * lin.g - 0.0083494f * lin.b,
+		   -0.0181508f * lin.r - 0.1005789f * lin.g + 1.1187297f * lin.b);
+	} else if (primaries > 1.5f) {
+		// Display P3 -> linear sRGB (D65)
+		lin = float3(
+			1.2249401f * lin.r - 0.2249401f * lin.g,
+		   -0.0420569f * lin.r + 1.0420569f * lin.g,
+		   -0.0196376f * lin.r - 0.0786361f * lin.g + 1.0982737f * lin.b);
+	}
+	if (transfer > 0.5f) {
+		float peak = max(headroom, 1.0f);
+		float knee = (refWhite > 1.0f && refWhite <= 150.0f)
+						 ? peak
+						 : (peak > 1.25f ? max(1.0f, 0.8f * peak) : 0.92f * peak);
+		float lum = dot(max(lin, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
+		float maxC = max(lin.r, max(lin.g, lin.b));
+		float metric = max(lum, maxC * 0.85f);
+		if (metric > knee) {
+			float span = max(peak - knee, 0.05f);
+			float compressed = knee + span * tanh((metric - knee) / span);
+			lin *= compressed / metric;
+		}
+		if (!wide) {
+			lin = clamp(lin, 0.0f, 1.0f);
+		} else {
+			lin = min(lin, float3(peak));
+		}
+	} else if (!wide) {
+		lin = clamp(lin, 0.0f, 1.0f);
+	}
+	return toSRGB(lin);
 }
 
 float3 cbrt3(float3 v) { return sign(v) * pow(abs(v), float3(1.0f / 3.0f)); }
@@ -719,10 +808,13 @@ fragment PSOut ps(VSOut v [[stage_in]], const device Inst *insts [[buffer(0)]],
 				// row more than an odd size has.
 				float2 cs = float2(imageTex.get_width(), imageTex.get_height()) /
 							(2.0f * float2(chromaTex.get_width(), chromaTex.get_height()));
-				res = float4(yuvToRGB(sampleImage(imageTex, samp, v.tex, i.uv, i.params.z, dtex).r,
+				float3 rgb = yuvToRGB(sampleImage(imageTex, samp, v.tex, i.uv, i.params.z, dtex).r,
 									  sampleImage(chromaTex, samp, v.tex * cs, i.uv * cs.xyxy, i.params.z, dtex * cs).rg,
-									  code - 8.0f * gray),
-							 1.0f);
+									  code - 8.0f * gray, i.grad.z > 0.5f);
+				if (i.grad.x > 0.5f || i.grad.y > 1.5f) {
+					rgb = videoColorToSRGB(rgb, i.grad, wide, globals.w);
+				}
+				res = float4(rgb, 1.0f);
 				if (gray > 0.5f) {
 					res.rgb = float3(dot(res.rgb, float3(0.2126f, 0.7152f, 0.0722f)));
 				}

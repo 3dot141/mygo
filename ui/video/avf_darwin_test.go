@@ -276,3 +276,150 @@ func onMainQueue(t *testing.T, fn func()) {
 	defer block.Release()
 	dispatchSync(mainQueue, block)
 }
+
+// TestHDRHLGVideoToneMapsToSDR709 verifies that 10-bit HLG BT.2020 video (as
+// recorded by default on iPhones) is decoded natively as 10-bit P010 (x420)
+// for Metal HDR/wide-gamut playback, and tone-mapped to SDR BT.709 in Reader.
+func TestHDRHLGVideoToneMapsToSDR709(t *testing.T) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	hdrPath := filepath.Join(t.TempDir(), "hdr_hlg.mp4")
+	cmd := exec.Command(ffmpegPath,
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=0x2266cc:s=160x120:d=1:r=30",
+		"-c:v", "libx265", "-pix_fmt", "yuv420p10le",
+		"-tag:v", "hvc1",
+		"-color_primaries", "bt2020",
+		"-color_trc", "arib-std-b67",
+		"-colorspace", "bt2020nc",
+		"-x265-params", "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
+		hdrPath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg could not synthesize 10-bit HLG HEVC sample: %v (%s)", err, string(out))
+	}
+
+	// 1. AVPlayer (live playback) must decode native 10-bit x420 with HLG + BT.2020 metadata.
+	eng, err := newEngine(source{url: fileURL(hdrPath), path: hdrPath})
+	if err != nil {
+		t.Fatalf("newEngine(hdr): %v", err)
+	}
+	e := eng.(*avEngine)
+	t.Cleanup(func() { e.Close() })
+	if !e.hdr10Bit.Load() {
+		t.Fatalf("expected 10-bit x420 output for 10-bit HLG BT.2020 video")
+	}
+	e.SetMuted(true)
+	e.Play()
+	wait.Until(t, "HDR video first frame", func() bool {
+		_, _, ok := e.Frame(time.Now())
+		return ok && e.buf != 0
+	})
+	if got := cvPixelBufferGetPixelFormat(e.buf); got != cvPixelFormatX420 {
+		t.Fatalf("expected 10-bit x420 CVPixelBuffer, got 0x%08x", got)
+	}
+	if got := transferOf(e.buf); got != scene.TransferHLG {
+		t.Fatalf("expected TransferHLG on CVPixelBuffer, got %v", got)
+	}
+	if got := primariesOf(e.buf); got != scene.PrimariesBT2020 {
+		t.Fatalf("expected PrimariesBT2020 on CVPixelBuffer, got %v", got)
+	}
+
+	// 2. AVAssetReader (frame extraction / thumbnails / pause annotate) must tone-map to BT.709.
+	rd, err := NewReader(hdrPath, ReaderOptions{MaxWidth: 80, MaxHeight: 80})
+	if err != nil {
+		t.Fatalf("NewReader(hdr): %v", err)
+	}
+	defer rd.Close()
+	frame, _, err := rd.Frame(100 * time.Millisecond)
+	if err != nil {
+		t.Fatalf("Reader.Frame(hdr): %v", err)
+	}
+	if frame.Matrix != ui.BT709 {
+		t.Fatalf("expected Reader HDR frame matrix BT709, got %v", frame.Matrix)
+	}
+	if frame.Width != 80 || frame.Height != 60 {
+		t.Fatalf("unexpected Reader HDR frame dimensions %dx%d", frame.Width, frame.Height)
+	}
+}
+
+// TestHDRPQ100NitScreenRecordingPreservesWhiteAndSaturation verifies that
+// 10-bit PQ BT.2020 video with MaxCLL=100 nits (as produced by iOS HDR screen
+// recording) preserves full SDR white brightness and color saturation instead
+// of halving luminance to mid-grey via BT.2408 203-nit down-mapping.
+func TestHDRPQ100NitScreenRecordingPreservesWhiteAndSaturation(t *testing.T) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	pqPath := filepath.Join(t.TempDir(), "hdr_pq_100nit.mp4")
+	cmd := exec.Command(ffmpegPath,
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=0xf5f5f5:s=160x120:d=1:r=30",
+		"-vf", "zscale=pin=bt709:tin=bt709:min=bt709:p=bt2020:t=smpte2084:m=bt2020nc:npl=100",
+		"-c:v", "libx265", "-pix_fmt", "yuv420p10le",
+		"-tag:v", "hvc1",
+		"-color_primaries", "bt2020",
+		"-color_trc", "smpte2084",
+		"-colorspace", "bt2020nc",
+		"-x265-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:max-cll=100,0",
+		pqPath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg could not synthesize 10-bit PQ HEVC sample: %v (%s)", err, string(out))
+	}
+
+	eng, err := newEngine(source{url: fileURL(pqPath), path: pqPath})
+	if err != nil {
+		t.Fatalf("newEngine(pq): %v", err)
+	}
+	e := eng.(*avEngine)
+	t.Cleanup(func() { e.Close() })
+	if !e.hdr10Bit.Load() {
+		t.Fatalf("expected 10-bit x420 output for 10-bit PQ video")
+	}
+	e.SetMuted(true)
+	e.Play()
+	wait.Until(t, "PQ video first frame", func() bool {
+		_, _, ok := e.Frame(time.Now())
+		return ok && e.buf != 0
+	})
+	if got := transferOf(e.buf); got != scene.TransferPQ {
+		t.Fatalf("expected TransferPQ, got %v", got)
+	}
+	// Verify CPU fallback RGBA conversion preserves near-white (~245), not dimmed ~128/182.
+	s := &scene.Surface{
+		Format:    scene.SurfaceP010,
+		Matrix:    matrixOf(e.buf),
+		Primaries: primariesOf(e.buf),
+		Transfer:  transferOf(e.buf),
+		MaxCLL:    float32(e.trackCLL.Load()),
+		Native:    e.buf,
+	}
+	rgba := pixelBufferPixels(s, nil, e.w, e.h)
+	if len(rgba) < 4*e.w*e.h {
+		t.Fatalf("pixelBufferPixels returned empty/short buffer")
+	}
+	off := 4 * ((e.h/2)*e.w + e.w/2)
+	r, g, b := rgba[off], rgba[off+1], rgba[off+2]
+	if r < 230 || g < 230 || b < 230 {
+		t.Fatalf("expected 100-nit PQ white (#f5f5f5) to decode to >=230 sRGB, got (%d,%d,%d)", r, g, b)
+	}
+
+	// Verify AVAssetReader also preserves full white brightness.
+	rd, err := NewReader(pqPath, ReaderOptions{MaxWidth: 80, MaxHeight: 80})
+	if err != nil {
+		t.Fatalf("NewReader(pq): %v", err)
+	}
+	defer rd.Close()
+	frame, _, err := rd.Frame(100 * time.Millisecond)
+	if err != nil {
+		t.Fatalf("Reader.Frame(pq): %v", err)
+	}
+	yMid := frame.Planes[0][(frame.Height/2)*frame.Strides[0]+frame.Width/2]
+	if yMid < 210 {
+		t.Fatalf("expected Reader PQ white luma >=210 (video range BT.709), got Y=%d", yMid)
+	}
+}

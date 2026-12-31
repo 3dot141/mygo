@@ -30,19 +30,18 @@ func selected(tt *Tester) (int, int) {
 	return in.Start, in.End
 }
 
-// TestTouchTextHandles: a finger held on a word chooses it, with the
-// system's edit menu over it; a finger on a handle drags its end, with
-// the magnifier, and the menu shows again as it lifts; keys typed take
-// the menu away.
+// TestTouchTextHandles: on iOS, double-tapping a word chooses it with the
+// system's edit menu and draggable selection handles; dragging a handle shows
+// the magnifier and the menu returns on lift; keys typed take the menu away.
 func TestTouchTextHandles(t *testing.T) {
 	withOverscroll(t, overscrollBounce)
 	tt, _ := textTester(t)
 	r := box(t, tt, "Note")
 	// On "world", past the middle.
 	at := Point{r.X + r.W*0.75 - 100, r.Y + r.H/2}
-	tt.FingerDown(at)
-	tt.Advance(600 * time.Millisecond)
-	tt.FingerUp(at)
+	tt.FingerDownClicks(at, 2)
+	tt.Advance(40 * time.Millisecond)
+	tt.FingerUpClicks(at, 2)
 	tt.Frame()
 	if a, b := selected(tt); a != 6 || b != 11 {
 		t.Fatalf("held on world: selected %d to %d", a, b)
@@ -144,11 +143,11 @@ func TestTouchTextZoom(t *testing.T) {
 		tt.SetZoom(z)
 		r := box(t, tt, "Note") // in the window's DIPs
 		win := func(p Point) Point { return Point{p.X * z, p.Y * z} }
-		// Held on "world".
+		// Double-tap on "world" to select it with iOS handles and edit menu.
 		p := Point{r.X + r.W*0.75 - 100*z, r.Y + r.H/2}
-		tt.FingerDown(p)
-		tt.Advance(600 * time.Millisecond)
-		tt.FingerUp(p)
+		tt.FingerDownClicks(p, 2)
+		tt.Advance(40 * time.Millisecond)
+		tt.FingerUpClicks(p, 2)
 		tt.Frame()
 		if a, b := selected(tt); a != 6 || b != 11 {
 			t.Fatalf("zoomed %v, held on world: selected %d to %d", z, a, b)
@@ -539,14 +538,18 @@ func TestTouchStandaloneTextHoldDragAndHandles(t *testing.T) {
 }
 
 // TestTouchHoldDragTextInput: long-pressing and dragging without lifting on
-// a TextInput or TextArea extends the selection by word with the magnifier.
+// a read-only TextArea (or Android editable TextArea) extends word selection
+// with the magnifier and edit menu; on iOS editable TextArea, long-pressing
+// activates the magnifier loupe and freely drags the caret without creating
+// an unintended word selection or popping the edit menu on release.
 func TestTouchHoldDragTextInput(t *testing.T) {
-	withOverscroll(t, overscrollBounce)
-	for _, readOnly := range []bool{false, true} {
+	t.Run("ios-readOnly-selects-words", func(t *testing.T) {
+		withOverscroll(t, overscrollBounce)
 		v := NewSignal("alpha beta gamma delta")
 		tt := NewTester(func() {
-			TextArea(v).ReadOnly(readOnly).Label("Area").Style(style.Width(300), style.Height(100))
+			TextArea(v).ReadOnly(true).Label("Area").Style(style.Width(300), style.Height(100))
 		}, 340, 140)
+		defer tt.Close()
 		tt.Frame()
 		r := box(t, tt, "Area")
 		from := Point{r.X + 16, r.Y + 14} // "alpha"
@@ -555,22 +558,91 @@ func TestTouchHoldDragTextInput(t *testing.T) {
 		tt.Advance(600 * time.Millisecond)
 		tt.FingerMove(to)
 		if _, ok := tt.Magnifier(); !ok {
-			t.Errorf("readOnly=%v: no magnifier while hold-dragging TextArea", readOnly)
+			t.Errorf("readOnly=true: no magnifier while hold-dragging TextArea")
 		}
 		tt.FingerUp(to)
 		tt.Frame()
 		if _, ok := tt.Magnifier(); ok {
-			t.Errorf("readOnly=%v: magnifier stayed after lift", readOnly)
+			t.Errorf("readOnly=true: magnifier stayed after lift")
 		}
 		if menu, _ := tt.EditMenu(); !slices.Contains(menu, "copy") {
-			t.Errorf("readOnly=%v: edit menu shows %q", readOnly, menu)
+			t.Errorf("readOnly=true: edit menu shows %q", menu)
 		}
 		got := copied(tt)
 		if got == "alpha" || !strings.HasPrefix(got, "alpha ") {
-			t.Errorf("readOnly=%v: hold-drag copied %q, want extended word selection", readOnly, got)
+			t.Errorf("readOnly=true: hold-drag copied %q, want extended word selection", got)
 		}
-		tt.Close()
-	}
+	})
+
+	t.Run("android-editable-selects-words", func(t *testing.T) {
+		withOverscroll(t, overscrollStretch)
+		v := NewSignal("alpha beta gamma delta")
+		tt := NewTester(func() {
+			TextArea(v).Label("Area").Style(style.Width(300), style.Height(100))
+		}, 340, 140)
+		defer tt.Close()
+		tt.Frame()
+		r := box(t, tt, "Area")
+		from := Point{r.X + 16, r.Y + 14} // "alpha"
+		to := Point{r.X + 120, r.Y + 14}  // "gamma"
+		tt.FingerDown(from)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerMove(to)
+		if _, ok := tt.Magnifier(); !ok {
+			t.Errorf("android: no magnifier while hold-dragging TextArea")
+		}
+		tt.FingerUp(to)
+		tt.Frame()
+		if menu, _ := tt.EditMenu(); !slices.Contains(menu, "copy") {
+			t.Errorf("android: edit menu shows %q", menu)
+		}
+		got := copied(tt)
+		if got == "alpha" || !strings.HasPrefix(got, "alpha ") {
+			t.Errorf("android: hold-drag copied %q, want extended word selection", got)
+		}
+	})
+
+	t.Run("ios-editable-loupe-drags-caret", func(t *testing.T) {
+		withOverscroll(t, overscrollBounce)
+		v := NewSignal("alpha beta gamma delta")
+		tt := NewTester(func() {
+			TextArea(v).Label("Area").Style(style.Width(300), style.Height(100))
+		}, 340, 140)
+		defer tt.Close()
+		tt.Frame()
+		r := box(t, tt, "Area")
+		from := Point{r.X + 16, r.Y + 14} // inside "alpha"
+		to := Point{r.X + 120, r.Y + 14}  // inside "gamma"
+		tt.FingerDown(from)
+		tt.Advance(600 * time.Millisecond)
+		if _, ok := tt.Magnifier(); !ok {
+			t.Errorf("ios editable: expected magnifier immediately on long press")
+		}
+		startA, startB := selected(tt)
+		if startA != startB {
+			t.Fatalf("ios editable: long press selected %d..%d, want caret", startA, startB)
+		}
+		tt.FingerMove(to)
+		if _, ok := tt.Magnifier(); !ok {
+			t.Errorf("ios editable: expected magnifier while dragging caret")
+		}
+		midA, midB := selected(tt)
+		if midA != midB || midA <= startA {
+			t.Fatalf("ios editable: caret did not move forward on drag: start=%d now=%d..%d", startA, midA, midB)
+		}
+		tt.FingerUp(to)
+		tt.Frame()
+		if _, ok := tt.Magnifier(); ok {
+			t.Errorf("ios editable: magnifier stayed after lift")
+		}
+		if menu, _ := tt.EditMenu(); menu != nil {
+			t.Errorf("ios editable: releasing dragged caret should not pop edit menu, got %q", menu)
+		}
+		endA, endB := selected(tt)
+		if endA != endB || endA != midA {
+			t.Errorf("ios editable: caret changed on release: got %d..%d, want %d", endA, endB, midA)
+		}
+	})
 }
 
 // TestTouchStandaloneTextClippedEnd: when one end of a standalone
@@ -1725,5 +1797,202 @@ func TestTouchQueuedCancelDoesNotShowKeyboard(t *testing.T) {
 					clicks, tt.Focused("Composer"), in.Active, in.ShowKeyboard)
 			}
 		})
+	}
+}
+
+// TestTouchMultiTapSelectionEditMenuAndFlickerFreeReanchor verifies iOS 26
+// progressive tap semantics: double-tap selects word + shows edit menu;
+// triple-tap expands to paragraph and keeps menu alive across FingerDown
+// without dismiss flicker; single tap outside selection clears selection back
+// to caret while keeping focus (keyboard open) and hiding menu; selectWord /
+// selectAll commands re-anchor the edit menu.
+func TestTouchMultiTapSelectionEditMenuAndFlickerFreeReanchor(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	v := NewSignal("hello world again")
+	tt := NewTester(func() {
+		Column().Style(style.Padding(20), style.Align(style.Start)).Children(func() {
+			TextInput(v).Label("Note").Style(style.Width(300))
+		})
+	}, 400, 200)
+	defer tt.Close()
+
+	r := box(t, tt, "Note")
+	// Tap 1 on "world" -> places caret, no edit menu.
+	mid := Point{r.X + 75, r.Y + r.H/2}
+	tt.FingerDownClicks(mid, 1)
+	tt.Advance(40 * time.Millisecond)
+	tt.FingerUpClicks(mid, 1)
+	tt.Advance(16 * time.Millisecond)
+	if a, b := selected(tt); a != b {
+		t.Fatalf("tap 1 selected %d..%d, want caret", a, b)
+	}
+	if menu, _ := tt.EditMenu(); menu != nil {
+		t.Fatalf("tap 1 unexpectedly showed menu %q", menu)
+	}
+
+	// Tap 2 (double tap) -> selects word "world" AND pops edit menu.
+	tt.FingerDownClicks(mid, 2)
+	tt.Advance(40 * time.Millisecond)
+	tt.FingerUpClicks(mid, 2)
+	tt.Advance(16 * time.Millisecond)
+	a2, b2 := selected(tt)
+	if b2 <= a2 {
+		t.Fatalf("double tap failed to select word: %d..%d", a2, b2)
+	}
+	menu2, _ := tt.EditMenu()
+	if !slices.Contains(menu2, "copy") || !slices.Contains(menu2, "cut") {
+		t.Fatalf("double tap edit menu = %q, want copy & cut", menu2)
+	}
+
+	// Tap 3 (triple tap) -> FingerDown must NOT dismiss the edit menu (zero flicker),
+	// and FingerUp selects the full line/paragraph with edit menu still shown.
+	tt.FingerDownClicks(mid, 3)
+	if menuDown, _ := tt.EditMenu(); menuDown == nil {
+		t.Fatalf("triple tap FingerDown dismissed edit menu prematurely (causes iOS flicker)")
+	}
+	tt.Advance(40 * time.Millisecond)
+	tt.FingerUpClicks(mid, 3)
+	tt.Advance(16 * time.Millisecond)
+	a3, b3 := selected(tt)
+	if a3 != 0 || b3 != len("hello world again") {
+		t.Fatalf("triple tap selected %d..%d, want 0..%d", a3, b3, len("hello world again"))
+	}
+	if menu3, _ := tt.EditMenu(); !slices.Contains(menu3, "copy") {
+		t.Fatalf("triple tap edit menu = %q, want copy", menu3)
+	}
+
+	// Single tap at the end (outside selection or resetting selection) clears
+	// selection back to caret, hides menu, and keeps focus (keyboard stays up).
+	endPt := Point{r.X + r.W - 8, r.Y + r.H/2}
+	tt.FingerDownClicks(endPt, 1)
+	tt.Advance(40 * time.Millisecond)
+	tt.FingerUpClicks(endPt, 1)
+	tt.Advance(16 * time.Millisecond)
+	if !tt.Focused("Note") {
+		t.Fatalf("single tap to clear selection unexpectedly lost focus")
+	}
+	if a, b := selected(tt); a != b {
+		t.Fatalf("single tap did not clear selection: %d..%d", a, b)
+	}
+	if menu, _ := tt.EditMenu(); menu != nil {
+		t.Fatalf("single tap clearing selection should hide menu, got %q", menu)
+	}
+
+	// Touch-triggered selectWord command selects word and shows edit menu.
+	tt.e.event(platform.SurfaceEvent{Kind: platform.SurfaceCommand, Text: "selectWord"})
+	tt.Advance(16 * time.Millisecond)
+	if a, b := selected(tt); b <= a {
+		t.Fatalf("selectWord command did not select word: %d..%d", a, b)
+	}
+	if menu, _ := tt.EditMenu(); !slices.Contains(menu, "copy") {
+		t.Fatalf("selectWord command did not show edit menu: %q", menu)
+	}
+}
+
+// TestTouchHandleAtPrefersNearerHandle verifies that on a tight selection,
+// tapping near the start handle's top knob grabs handleStart rather than
+// biasing toward handleEnd.
+func TestTouchHandleAtPrefersNearerHandle(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	v := NewSignal("ab cd")
+	tt := NewTester(func() {
+		Column().Style(style.Padding(20), style.Align(style.Start)).Children(func() {
+			TextInput(v).Label("Note").Style(style.Width(200))
+		})
+	}, 300, 160)
+	defer tt.Close()
+
+	r := box(t, tt, "Note")
+	p := Point{r.X + 12, r.Y + r.H/2}
+	tt.FingerDownClicks(p, 2)
+	tt.Advance(30 * time.Millisecond)
+	tt.FingerUpClicks(p, 2)
+	tt.Advance(16 * time.Millisecond)
+
+	f := tt.e.touch.(*fingers)
+	_, start, end, sel, ok := f.handles()
+	if !ok || sel.Start == sel.End {
+		t.Fatalf("expected non-empty selection handles, got ok=%v sel=%+v", ok, sel)
+	}
+	if got := f.handleAt(float32(start.X), float32(start.Y-4)); got != handleStart {
+		t.Errorf("handleAt(start top knob) = %d, want handleStart (%d)", got, handleStart)
+	}
+	if got := f.handleAt(float32(end.X), float32(end.Y+end.H+4)); got != handleEnd {
+		t.Errorf("handleAt(end bottom knob) = %d, want handleEnd (%d)", got, handleEnd)
+	}
+}
+
+// TestTouchIOSDirectCaretDrag2D verifies iOS direct caret dragging:
+// grabbing near the focused caret and dragging horizontally or vertically
+// across lines moves the caret freely with the system magnifier, without
+// creating an unintended selection or popping the edit menu on release;
+// tapping the caret without dragging still toggles the edit menu.
+func TestTouchIOSDirectCaretDrag2D(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	v := NewSignal("first line text\nsecond line text")
+	tt := NewTester(func() {
+		TextArea(v).Label("Area").Style(style.Width(300), style.Height(120))
+	}, 340, 160)
+	defer tt.Close()
+	tt.Frame()
+
+	r := box(t, tt, "Area")
+	// Tap near end of second line to focus and place caret.
+	line2End := Point{r.X + 120, r.Y + 34}
+	tt.FingerDown(line2End)
+	tt.Advance(30 * time.Millisecond)
+	tt.FingerUp(line2End)
+	tt.Advance(16 * time.Millisecond)
+	c := tt.TextInputState().Client
+	if c == nil {
+		t.Fatal("expected active TextInputClient")
+	}
+	initSel := c.Selection().Range
+	if initSel.Start != initSel.End || initSel.Start <= len("first line text\n") {
+		t.Fatalf("initial tap expected caret on second line, got %+v", initSel)
+	}
+	cb, _, ok := c.BoundsForRange(platform.TextRange{Start: initSel.Start, End: initSel.Start})
+	if !ok {
+		t.Fatal("expected caret bounds")
+	}
+
+	// Grab directly on the caret and drag up-left onto the first line.
+	caretPt := Point{float32(cb.X), float32(cb.Y + cb.H/2)}
+	targetLine1 := Point{r.X + 24, r.Y + 12}
+	tt.FingerDown(caretPt)
+	tt.FingerMove(Point{caretPt.X - 16, caretPt.Y})
+	if _, ok := tt.Magnifier(); !ok {
+		t.Fatal("expected magnifier while directly dragging caret horizontally")
+	}
+	midSel := c.Selection().Range
+	if midSel.Start != midSel.End {
+		t.Fatalf("direct caret drag created a selection %+v instead of moving caret", midSel)
+	}
+	tt.FingerMove(targetLine1)
+	upSel := c.Selection().Range
+	if upSel.Start != upSel.End || upSel.Start >= len("first line text") {
+		t.Fatalf("direct caret drag vertically did not reach first line: %+v", upSel)
+	}
+	tt.FingerUp(targetLine1)
+	tt.Frame()
+	if _, ok := tt.Magnifier(); ok {
+		t.Error("magnifier stayed visible after releasing direct caret drag")
+	}
+	if menu, _ := tt.EditMenu(); menu != nil {
+		t.Errorf("releasing direct caret drag should not pop edit menu, got %q", menu)
+	}
+
+	// A tap right on the new caret without dragging still pops the edit menu.
+	cb2, _, ok := c.BoundsForRange(platform.TextRange{Start: upSel.Start, End: upSel.Start})
+	if !ok {
+		t.Fatal("expected updated caret bounds")
+	}
+	tapCaret := Point{float32(cb2.X), float32(cb2.Y + cb2.H/2)}
+	tt.FingerDown(tapCaret)
+	tt.Advance(30 * time.Millisecond)
+	tt.FingerUp(tapCaret)
+	tt.Advance(16 * time.Millisecond)
+	if menu, _ := tt.EditMenu(); !slices.Contains(menu, "selectAll") {
+		t.Errorf("tap on caret without drag should still show edit menu, got %q", menu)
 	}
 }

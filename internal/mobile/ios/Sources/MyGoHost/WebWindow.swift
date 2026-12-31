@@ -47,6 +47,8 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
             wheel.allowedTouchTypes = []
             wheel.maximumNumberOfTouches = 0
             webView.addGestureRecognizer(wheel)
+        } else if c.parent != 0 {
+            webView.addGestureRecognizer(EdgeBackForwardRecognizer(window: self))
         }
         addSubview(webView)
         observers = [
@@ -114,24 +116,33 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let url = action.request.url
         let main = action.targetFrame?.isMainFrame ?? true
-        // Links of schemes no web view loads (mailto:, tel:, other apps')
-        // go to the app the system has for them.
-        if let url, let scheme = url.scheme?.lowercased(), !WKWebView.handlesURLScheme(scheme),
-           webView.configuration.urlSchemeHandler(forURLScheme: scheme) == nil, scheme != "about", scheme != "blob", scheme != "data" {
-            decisionHandler(.cancel)
-            UIApplication.shared.open(url)
-            return
-        }
+        let customExternalScheme: Bool = {
+            guard let scheme = url?.scheme?.lowercased() else { return false }
+            return !WKWebView.handlesURLScheme(scheme)
+                && webView.configuration.urlSchemeHandler(forURLScheme: scheme) == nil
+                && scheme != "about" && scheme != "blob" && scheme != "data"
+        }()
         let kind = action.navigationType
         var unasked = kind == .backForward || kind == .reload
-        if main && appLoad && kind == .other {
+        if main && appLoad && kind == .other && !customExternalScheme {
             appLoad = false
             unasked = true
         }
         let user = kind == .linkActivated || kind == .formSubmitted
         let allow = Go.answer(Event.willNavigate(id: id, url: url?.absoluteString ?? "", mainFrame: main, userInitiated: user,
                                                  unasked: unasked, reload: kind == .reload && main)) { WillNavigateReply(&$0).allow } ?? true
-        decisionHandler(allow ? .allow : .cancel)
+        if !allow {
+            decisionHandler(.cancel)
+            return
+        }
+        // Links of schemes no web view loads (mailto:, tel:, other apps')
+        // go to the app the system has for them when Go didn't intercept them.
+        if let url, customExternalScheme {
+            decisionHandler(.cancel)
+            UIApplication.shared.open(url)
+            return
+        }
+        decisionHandler(.allow)
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -139,18 +150,26 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        appLoad = false
         if !pinchZoom { webView.scrollView.pinchGestureRecognizer?.isEnabled = false }
         if scrollToContainer { webView.scrollView.isScrollEnabled = false }
         Go.send(Event.navigationCommitted(id: id, url: webView.url?.absoluteString ?? ""))
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        appLoad = false
         Go.send(Event.loadFinished(id: id))
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        appLoad = false
+        failed(error)
+    }
 
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        appLoad = false
+        failed(error)
+    }
 
     private func failed(_ error: Error) {
         let e = error as NSError
@@ -296,11 +315,16 @@ private final class ScrollForwardRecognizer: UIGestureRecognizer, UIGestureRecog
                 return
             }
             let cur = t.location(in: surface)
-            let adx = abs(cur.x - startPoint.x)
+            let dx = cur.x - startPoint.x
+            let adx = abs(dx)
             let ady = abs(cur.y - startPoint.y)
             if adx < 5 && ady < 5 { return }
-            // Leave horizontal scrolls (code blocks, tables, edge back) to WebKit / system.
-            if adx > ady * 1.15 {
+            let rtl = surface.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            let isEdgeBack = rtl
+                ? (startPoint.x >= surface.bounds.width - 30 && dx < 0 && adx > ady * 1.15)
+                : (startPoint.x <= 30 && dx > 0 && adx > ady * 1.15)
+            // Leave non-edge horizontal scrolls (code blocks, tables) to WebKit.
+            if !isEdgeBack && adx > ady * 1.15 {
                 cancelSurface(touches, with: event)
                 rejected = true
                 state = .failed
@@ -347,6 +371,151 @@ private final class ScrollForwardRecognizer: UIGestureRecognizer, UIGestureRecog
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         if other is UIScreenEdgePanGestureRecognizer { return false }
         if other is UILongPressGestureRecognizer, other.state == .began || other.state == .changed { return false }
+        return !rejected
+    }
+}
+
+/// Forwards single-finger horizontal drags starting from the screen's back edge
+/// (0..30pt LTR, width-30..width RTL) on a full-page embedded WKWebView to its
+/// host SurfaceWindow so MyGo's Router interactive swipe-back works natively.
+/// Taps, vertical scrolling, non-edge horizontal scrolling, and WebKit's own
+/// back-forward swipe when history is available stay untouched.
+private final class EdgeBackForwardRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private static let edgeReach: CGFloat = 30
+    private weak var webWindow: WebWindow?
+    private var forwarding = false
+    private var rejected = false
+    private var downSent = false
+    private var isRTL = false
+    private var startPoint = CGPoint.zero
+    private weak var trackingTouch: UITouch?
+
+    init(window: WebWindow) {
+        webWindow = window
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = true
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    private func cancelSurface(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard downSent else { return }
+        downSent = false
+        if !touches.isEmpty { webWindow?.holder?.touchesCancelled(touches, with: event) }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard touches.count == 1, (event.allTouches?.count ?? 1) <= 1,
+              let ww = webWindow, let surface = ww.holder, let t = touches.first else {
+            cancelSurface(touches, with: event)
+            rejected = true
+            state = .failed
+            return
+        }
+        // Let WebKit's own back-forward swipe win while the page has in-view back history.
+        if ww.webView.allowsBackForwardNavigationGestures && ww.webView.canGoBack {
+            rejected = true
+            state = .failed
+            return
+        }
+        let p = t.location(in: surface)
+        let rtl = surface.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let inEdge = rtl ? (p.x >= surface.bounds.width - Self.edgeReach) : (p.x <= Self.edgeReach)
+        guard inEdge else {
+            rejected = true
+            state = .failed
+            return
+        }
+        trackingTouch = t
+        startPoint = p
+        isRTL = rtl
+        forwarding = false
+        rejected = false
+        downSent = true
+        surface.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        if rejected { return }
+        guard (event.allTouches?.count ?? 1) <= 1, let surface = webWindow?.holder else {
+            cancelSurface(touches, with: event)
+            rejected = true
+            state = .failed
+            return
+        }
+        guard let t = trackingTouch ?? touches.first else { return }
+        if !forwarding {
+            let cur = t.location(in: surface)
+            let dx = cur.x - startPoint.x
+            let dy = cur.y - startPoint.y
+            let adx = abs(dx)
+            let ady = abs(dy)
+            if adx < 6 && ady < 6 { return }
+            let towardBack = isRTL ? (dx < 0) : (dx > 0)
+            if !towardBack || adx <= ady * 1.15 {
+                cancelSurface(touches, with: event)
+                rejected = true
+                state = .failed
+                return
+            }
+            forwarding = true
+            state = .began
+            surface.touchesMoved(touches, with: event)
+            return
+        }
+        state = .changed
+        surface.touchesMoved(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        if forwarding && downSent {
+            downSent = false
+            webWindow?.holder?.touchesEnded(touches, with: event)
+            state = .ended
+        } else {
+            cancelSurface(touches, with: event)
+            state = .failed
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        cancelSurface(touches, with: event)
+        state = forwarding ? .cancelled : .failed
+    }
+
+    override func reset() {
+        super.reset()
+        if downSent, let t = trackingTouch {
+            cancelSurface([t], with: nil)
+        }
+        forwarding = false
+        rejected = false
+        downSent = false
+        isRTL = false
+        trackingTouch = nil
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        guard let wv = webWindow?.webView, other !== g else { return false }
+        if other is UIScreenEdgePanGestureRecognizer || other is ScrollForwardRecognizer { return false }
+        guard other is UIPanGestureRecognizer || other is UISwipeGestureRecognizer else { return false }
+        guard let ov = other.view else { return false }
+        return ov === wv || ov.isDescendant(of: wv)
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        if other is UIScreenEdgePanGestureRecognizer || other is ScrollForwardRecognizer { return false }
+        if other is UILongPressGestureRecognizer, other.state == .began || other.state == .changed { return false }
+        if let wv = webWindow?.webView,
+           other is UIPanGestureRecognizer || other is UISwipeGestureRecognizer,
+           let ov = other.view, ov === wv || ov.isDescendant(of: wv) {
+            return false
+        }
         return !rejected
     }
 }

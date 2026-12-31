@@ -122,3 +122,24 @@ func TestRichTextOnCommandReadOnly(t *testing.T) {
 		t.Errorf("a read-only editor asked about %q", asked)
 	}
 }
+
+func TestRichTextKeyboardEditShortcutsInvokeOnCommand(t *testing.T) {
+	doc := NewDocument(NewText("hello world"))
+	var asked []string
+	tt, _ := editorTester(t, doc, 500, 400, EditorOptions{OnCommand: func(name string) bool {
+		asked = append(asked, name)
+		return true
+	}})
+	focusEditor(t, tt)
+	doc.SetSelection(0, 5)
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyC)
+	tt.Key(ui.Cmd, ui.KeyX)
+	tt.Key(ui.Cmd, ui.KeyV)
+	if !slices.Equal(asked, []string{"copy", "cut", "paste"}) {
+		t.Fatalf("expected keyboard Cmd+C/X/V to invoke OnCommand, got %q", asked)
+	}
+	if got := doc.Text().String(); got != "hello world" {
+		t.Fatalf("expected OnCommand interception to prevent default edit, got %q", got)
+	}
+}

@@ -956,6 +956,38 @@ public struct PlaceNativeTabDocksCall {
     }
 }
 
+public struct ShowActionSheetCall {
+    public var id: Int = 0
+    public var req: Int = 0
+    public var title: String = ""
+    public var message: String = ""
+    public var cancel: String = ""
+    public var labels: [String] = []
+    public var destructive: [Bool] = []
+    public var disabled: [Bool] = []
+    public var anchorID: Int = 0
+    public var anchorX: Double = 0
+    public var anchorY: Double = 0
+    public var anchorW: Double = 0
+    public var anchorH: Double = 0
+    public init() {}
+    init(_ r: inout WireReader) {
+        id = r.int()
+        req = r.int()
+        title = r.string()
+        message = r.string()
+        cancel = r.string()
+        labels = r.strings()
+        destructive = r.bools()
+        disabled = r.bools()
+        anchorID = r.int()
+        anchorX = r.float()
+        anchorY = r.float()
+        anchorW = r.float()
+        anchorH = r.float()
+    }
+}
+
 public struct SetBarItemsCall {
     public var id: Int = 0
     public var titles: [String] = []
@@ -1704,6 +1736,8 @@ public protocol HostCalls: AnyObject {
     func placeNativeQuickInputs(_ c: PlaceNativeQuickInputsCall)
     /// native Liquid Glass floating tab bar capsules placed over a surface (iOS 26+ UIGlassEffect)
     func placeNativeTabDocks(_ c: PlaceNativeTabDocksCall)
+    /// native action sheet / confirmation dialog (iOS UIAlertController .actionSheet with Liquid Glass popover anchoring on iOS 26+); ActionSheetPicked answers with the chosen button index or -1 when cancelled/dismissed
+    func showActionSheet(_ c: ShowActionSheetCall)
     /// the buttons at the end of the window's navigation bar; BarItemClicked tells which: titles, symbols and icons by index
     func setBarItems(_ c: SetBarItemsCall)
     /// a call of a plugin's native code: Args and PluginResult's Result are JSON
@@ -1998,120 +2032,123 @@ public func dispatchCall(_ h: HostCalls, _ buf: UnsafeRawBufferPointer) -> [UInt
         h.placeNativeTabDocks(PlaceNativeTabDocksCall(&r))
         return nil
     case 71:
-        h.setBarItems(SetBarItemsCall(&r))
+        h.showActionSheet(ShowActionSheetCall(&r))
         return nil
     case 72:
-        h.pluginCall(PluginCallCall(&r))
+        h.setBarItems(SetBarItemsCall(&r))
         return nil
     case 73:
+        h.pluginCall(PluginCallCall(&r))
+        return nil
+    case 74:
         h.audioOpen(AudioOpenCall(&r)).encode(&w)
         return w.buf
-    case 74:
+    case 75:
         h.audioWrite(AudioWriteCall(&r)).encode(&w)
         return w.buf
-    case 75:
+    case 76:
         h.audioClose().encode(&w)
         return w.buf
-    case 76:
+    case 77:
         h.haptic(HapticCall(&r))
         return nil
-    case 77:
+    case 78:
         h.requestFrame(RequestFrameCall(&r))
         return nil
-    case 78:
+    case 79:
         h.setTextInput(SetTextInputCall(&r))
         return nil
-    case 79:
+    case 80:
         h.setCursor(SetCursorCall(&r))
         return nil
-    case 80:
+    case 81:
         h.accessibilityChanged(AccessibilityChangedCall(&r))
         return nil
-    case 81:
+    case 82:
         h.announce(AnnounceCall(&r))
         return nil
-    case 82:
+    case 83:
         h.showMenu(ShowMenuCall(&r))
         return nil
-    case 83:
+    case 84:
         h.hideMenu(HideMenuCall(&r))
         return nil
-    case 84:
+    case 85:
         h.setBackAvailable(SetBackAvailableCall(&r))
         return nil
-    case 85:
+    case 86:
         h.showMagnifier(ShowMagnifierCall(&r))
         return nil
-    case 86:
+    case 87:
         h.hideMagnifier(HideMagnifierCall(&r))
         return nil
-    case 87:
+    case 88:
         h.textMetrics(TextMetricsCall(&r)).encode(&w)
         return w.buf
-    case 88:
+    case 89:
         h.measureText(MeasureTextCall(&r)).encode(&w)
         return w.buf
-    case 89:
+    case 90:
         h.textAdvances(TextAdvancesCall(&r)).encode(&w)
         return w.buf
-    case 90:
+    case 91:
         h.measureTextRun(MeasureTextRunCall(&r)).encode(&w)
         return w.buf
-    case 91:
+    case 92:
         h.drawText(DrawTextCall(&r)).encode(&w)
         return w.buf
-    case 92:
+    case 93:
         h.registerFont(RegisterFontCall(&r)).encode(&w)
         return w.buf
-    case 93:
+    case 94:
         h.setFrameRate(SetFrameRateCall(&r))
         return nil
-    case 94:
+    case 95:
         h.setTabTitle(SetTabTitleCall(&r))
         return nil
-    case 95:
+    case 96:
         h.presentSheet(PresentSheetCall(&r))
         return nil
-    case 96:
+    case 97:
         h.dismissSheet(DismissSheetCall(&r))
         return nil
-    case 97:
+    case 98:
         h.setSheetDetent(SetSheetDetentCall(&r))
         return nil
-    case 98:
+    case 99:
         h.setTitleScroll(SetTitleScrollCall(&r))
         return nil
-    case 99:
+    case 100:
         h.pictureInPicture(PictureInPictureCall(&r))
         return nil
-    case 100:
+    case 101:
         h.releasePictureInPicture(ReleasePictureInPictureCall(&r)).encode(&w)
         return w.buf
-    case 101:
+    case 102:
         h.togglePictureInPicture(TogglePictureInPictureCall(&r))
         return nil
-    case 102:
+    case 103:
         h.pictureInPictureRestored(PictureInPictureRestoredCall(&r))
         return nil
-    case 103:
+    case 104:
         h.setAppBadge(SetAppBadgeCall(&r))
         return nil
-    case 104:
+    case 105:
         h.newDataStore(NewDataStoreCall(&r)).encode(&w)
         return w.buf
-    case 105:
+    case 106:
         h.closeDataStore(CloseDataStoreCall(&r))
         return nil
-    case 106:
+    case 107:
         h.listCookies(ListCookiesCall(&r))
         return nil
-    case 107:
+    case 108:
         h.setCookie(SetCookieCall(&r))
         return nil
-    case 108:
+    case 109:
         h.deleteCookie(DeleteCookieCall(&r))
         return nil
-    case 109:
+    case 110:
         h.clearSiteData(ClearSiteDataCall(&r))
         return nil
     default:
@@ -2759,10 +2796,18 @@ public enum Event {
         w.int(index)
         return w.buf
     }
+    /// the index of the chosen button of ShowActionSheet, or -1 when cancelled/dismissed
+    public static func actionSheetPicked(req: Int, index: Int) -> [UInt8] {
+        var w = WireWriter()
+        w.uvarint(77)
+        w.int(req)
+        w.int(index)
+        return w.buf
+    }
     /// the answer to a call of a website data store: Cookies are ListCookies' lines; Unsupported tells the store cannot do what was asked
     public static func siteDataDone(req: Int, cookies: [String], error: String, unsupported: Bool) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(77)
+        w.uvarint(78)
         w.int(req)
         w.strings(cookies)
         w.string(error)

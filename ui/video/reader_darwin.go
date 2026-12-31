@@ -100,6 +100,8 @@ func loadReader() error {
 type avReader struct {
 	asset, track objc.ID
 	inf          readerInfo
+	isHDR        bool
+	maxCLL       float32
 	// reader and output read the track from a time on; w×h is the size
 	// their pictures are decoded at.
 	reader, output objc.ID
@@ -138,6 +140,8 @@ func newFrameReader(path string, _ ReaderOptions) (frameReader, error) {
 	size := msgSize(track, sel("naturalSize"))
 	r.inf.w, r.inf.h = int(math.Round(size.W)), int(math.Round(size.H))
 	r.inf.rotation = rotationOf(msgTransform(track, sel("preferredTransform")))
+	r.isHDR = trackIsHDR(track)
+	r.maxCLL = trackMaxCLL(track)
 	r.inf.duration, _ = msgCMTime(asset, sel("duration")).duration()
 	r.inf.fps = float64(msgFloat32(track, sel("nominalFrameRate")))
 	if r.inf.w <= 0 || r.inf.h <= 0 {
@@ -205,7 +209,7 @@ func (r *avReader) frame(t time.Duration, w, h int) (*ui.YUVImage, time.Duration
 	if !moved && r.given {
 		return nil, r.curPTS, nil
 	}
-	img, err := copyPicture(cmSampleBufferImageBuffer(r.cur))
+	img, err := copyPicture(cmSampleBufferImageBuffer(r.cur), r.maxCLL)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -220,9 +224,13 @@ func (r *avReader) start(t time.Duration, w, h int) error {
 	if reader == 0 {
 		return errors.New("video: AVAssetReader refused the asset")
 	}
+	pixFmt := uint32(pixelFormat420v)
+	if r.isHDR {
+		pixFmt = pixelFormatX420
+	}
 	settings := send(class("NSDictionary"), "dictionaryWithObjects:forKeys:count:",
 		unsafe.Pointer(&[3]objc.ID{
-			send(class("NSNumber"), "numberWithUnsignedInt:", uint32(pixelFormat420v)),
+			send(class("NSNumber"), "numberWithUnsignedInt:", pixFmt),
 			send(class("NSNumber"), "numberWithInt:", int32(w)),
 			send(class("NSNumber"), "numberWithInt:", int32(h)),
 		}),
@@ -282,17 +290,63 @@ func (r *avReader) close() error {
 	return nil
 }
 
-// copyPicture copies the planes of an NV12 pixel buffer into memory.
-func copyPicture(buf uintptr) (*ui.YUVImage, error) {
-	if cvPixelBufferGetPixelFormat(buf) != pixelFormat420v {
-		return nil, errors.New("video: the decoder gave pictures of format " + fourCC(cvPixelBufferGetPixelFormat(buf)))
+// copyPicture copies the planes of an NV12 or P010 pixel buffer into memory.
+// For 10-bit HDR (PQ/HLG) or wide-gamut (BT.2020/P3) buffers, it performs
+// exact EOTF + gamut conversion + MaxCLL-aware tone-mapping to SDR BT.709 NV12
+// so thumbnails and paused-frame captures match the live Metal renderer.
+func copyPicture(buf uintptr, fallbackMaxCLL float32) (*ui.YUVImage, error) {
+	fmtType := cvPixelBufferGetPixelFormat(buf)
+	isP010 := fmtType == pixelFormatX420 || fmtType == pixelFormatXF20
+	isNV12 := fmtType == pixelFormat420v || fmtType == pixelFormat420f
+	if !isNV12 && !isP010 {
+		return nil, errors.New("video: the decoder gave pictures of format " + fourCC(fmtType))
 	}
 	if cvPixelBufferLock(buf, 1) != 0 { // kCVPixelBufferLock_ReadOnly
 		return nil, errors.New("video: cannot read the picture")
 	}
 	defer cvPixelBufferUnlock(buf, 1)
 	w, h := int(cvPixelBufferGetWidth(buf)), int(cvPixelBufferGetHeight(buf))
-	img := &ui.YUVImage{Format: ui.NV12, Width: w, Height: h}
+	primaries := primariesOf(buf)
+	transfer := transferOf(buf)
+	needsColorConvert := isP010 || transfer != scene.TransferSDR ||
+		primaries == scene.PrimariesBT2020 || primaries == scene.PrimariesP3
+	if needsColorConvert {
+		s := scene.Surface{
+			Matrix:    matrixOf(buf),
+			Primaries: primaries,
+			Transfer:  transfer,
+			MaxCLL:    maxCLLOf(buf),
+		}
+		if s.MaxCLL <= 0 {
+			s.MaxCLL = fallbackMaxCLL
+		}
+		if isP010 {
+			s.Format = scene.SurfaceP010
+			if fmtType == pixelFormatXF20 {
+				s.Matrix += scene.FullRange
+			}
+		} else {
+			s.Format = scene.SurfaceNV12
+			if fmtType == pixelFormat420f {
+				s.Matrix += scene.FullRange
+			}
+		}
+		for p := range 2 {
+			base := cvPixelBufferPlaneBase(buf, uint(p))
+			stride := int(cvPixelBufferPlaneStride(buf, uint(p)))
+			rows := int(cvPixelBufferPlaneHeight(buf, uint(p)))
+			if base == nil {
+				return nil, errors.New("video: the picture has no planes")
+			}
+			s.Planes[p] = scene.Plane{Pix: unsafe.Slice((*byte)(base), stride*rows), Stride: stride}
+		}
+		rgba := s.RGBA(nil, w, h)
+		if rgba == nil {
+			return nil, errors.New("video: could not tone-map HDR frame")
+		}
+		return rgbaToNV12BT709(rgba, w, h), nil
+	}
+	img := &ui.YUVImage{Format: ui.NV12, Width: w, Height: h, FullRange: fmtType == pixelFormat420f}
 	switch matrixOf(buf) {
 	case scene.BT601:
 		img.Matrix = ui.BT601
@@ -312,4 +366,63 @@ func copyPicture(buf uintptr) (*ui.YUVImage, error) {
 		img.Strides[p] = stride
 	}
 	return img, nil
+}
+
+// rgbaToNV12BT709 packs sRGB RGBA8 pixels into limited-range BT.709 8-bit NV12.
+func rgbaToNV12BT709(rgba []byte, w, h int) *ui.YUVImage {
+	cw, ch := (w+1)/2, (h+1)/2
+	yPlane := make([]byte, w*h)
+	uvPlane := make([]byte, cw*2*ch)
+	clamp8 := func(v float32) byte {
+		if v <= 0 {
+			return 0
+		}
+		if v >= 255 {
+			return 255
+		}
+		return byte(v + 0.5)
+	}
+	for y := range h {
+		row := y * w
+		for x := range w {
+			o := 4 * (row + x)
+			r, g, b := float32(rgba[o])/255, float32(rgba[o+1])/255, float32(rgba[o+2])/255
+			yv := 0.2126*r + 0.7152*g + 0.0722*b
+			yPlane[row+x] = clamp8(16 + 219*yv)
+		}
+	}
+	for cy := range ch {
+		y0 := cy * 2
+		y1 := min(y0+1, h-1)
+		uvRow := cy * cw * 2
+		for cx := range cw {
+			x0 := cx * 2
+			x1 := min(x0+1, w-1)
+			var r, g, b float32
+			for _, yy := range [2]int{y0, y1} {
+				for _, xx := range [2]int{x0, x1} {
+					o := 4 * (yy*w + xx)
+					r += float32(rgba[o]) / 255
+					g += float32(rgba[o+1]) / 255
+					b += float32(rgba[o+2]) / 255
+				}
+			}
+			r *= 0.25
+			g *= 0.25
+			b *= 0.25
+			yv := 0.2126*r + 0.7152*g + 0.0722*b
+			cb := (b - yv) / (2 * (1 - 0.0722))
+			cr := (r - yv) / (2 * (1 - 0.2126))
+			uvPlane[uvRow+cx*2] = clamp8(128 + 224*cb)
+			uvPlane[uvRow+cx*2+1] = clamp8(128 + 224*cr)
+		}
+	}
+	return &ui.YUVImage{
+		Format:  ui.NV12,
+		Matrix:  ui.BT709,
+		Width:   w,
+		Height:  h,
+		Planes:  [3][]byte{yPlane, uvPlane},
+		Strides: [3]int{w, cw * 2},
+	}
 }

@@ -974,6 +974,38 @@ class PlaceNativeTabDocksCall(
     }
 }
 
+class ShowActionSheetCall(
+    @JvmField var id: Long = 0L,
+    @JvmField var req: Long = 0L,
+    @JvmField var title: String = "",
+    @JvmField var message: String = "",
+    @JvmField var cancel: String = "",
+    @JvmField var labels: List<String> = emptyList(),
+    @JvmField var destructive: BooleanArray = BooleanArray(0),
+    @JvmField var disabled: BooleanArray = BooleanArray(0),
+    @JvmField var anchorID: Long = 0L,
+    @JvmField var anchorX: Double = 0.0,
+    @JvmField var anchorY: Double = 0.0,
+    @JvmField var anchorW: Double = 0.0,
+    @JvmField var anchorH: Double = 0.0,
+) {
+    constructor(r: WireReader) : this() {
+        id = r.int()
+        req = r.int()
+        title = r.string()
+        message = r.string()
+        cancel = r.string()
+        labels = r.strings()
+        destructive = r.bools()
+        disabled = r.bools()
+        anchorID = r.int()
+        anchorX = r.float()
+        anchorY = r.float()
+        anchorW = r.float()
+        anchorH = r.float()
+    }
+}
+
 class SetBarItemsCall(
     @JvmField var id: Long = 0L,
     @JvmField var titles: List<String> = emptyList(),
@@ -1720,6 +1752,8 @@ interface HostCalls {
     fun placeNativeQuickInputs(c: PlaceNativeQuickInputsCall)
     /** native Liquid Glass floating tab bar capsules placed over a surface (iOS 26+ UIGlassEffect) */
     fun placeNativeTabDocks(c: PlaceNativeTabDocksCall)
+    /** native action sheet / confirmation dialog (iOS UIAlertController .actionSheet with Liquid Glass popover anchoring on iOS 26+); ActionSheetPicked answers with the chosen button index or -1 when cancelled/dismissed */
+    fun showActionSheet(c: ShowActionSheetCall)
     /** the buttons at the end of the window's navigation bar; BarItemClicked tells which: titles, symbols and icons by index */
     fun setBarItems(c: SetBarItemsCall)
     /** a call of a plugin's native code: Args and PluginResult's Result are JSON */
@@ -1873,45 +1907,46 @@ fun dispatchCall(h: HostCalls, buf: ByteArray): ByteArray? {
         68 -> h.placeNativeMenus(PlaceNativeMenusCall(r))
         69 -> h.placeNativeQuickInputs(PlaceNativeQuickInputsCall(r))
         70 -> h.placeNativeTabDocks(PlaceNativeTabDocksCall(r))
-        71 -> h.setBarItems(SetBarItemsCall(r))
-        72 -> h.pluginCall(PluginCallCall(r))
-        73 -> { h.audioOpen(AudioOpenCall(r)).encode(w); return w.toByteArray() }
-        74 -> { h.audioWrite(AudioWriteCall(r)).encode(w); return w.toByteArray() }
-        75 -> { h.audioClose().encode(w); return w.toByteArray() }
-        76 -> h.haptic(HapticCall(r))
-        77 -> h.requestFrame(RequestFrameCall(r))
-        78 -> h.setTextInput(SetTextInputCall(r))
-        79 -> h.setCursor(SetCursorCall(r))
-        80 -> h.accessibilityChanged(AccessibilityChangedCall(r))
-        81 -> h.announce(AnnounceCall(r))
-        82 -> h.showMenu(ShowMenuCall(r))
-        83 -> h.hideMenu(HideMenuCall(r))
-        84 -> h.setBackAvailable(SetBackAvailableCall(r))
-        85 -> h.showMagnifier(ShowMagnifierCall(r))
-        86 -> h.hideMagnifier(HideMagnifierCall(r))
-        87 -> { h.textMetrics(TextMetricsCall(r)).encode(w); return w.toByteArray() }
-        88 -> { h.measureText(MeasureTextCall(r)).encode(w); return w.toByteArray() }
-        89 -> { h.textAdvances(TextAdvancesCall(r)).encode(w); return w.toByteArray() }
-        90 -> { h.measureTextRun(MeasureTextRunCall(r)).encode(w); return w.toByteArray() }
-        91 -> { h.drawText(DrawTextCall(r)).encode(w); return w.toByteArray() }
-        92 -> { h.registerFont(RegisterFontCall(r)).encode(w); return w.toByteArray() }
-        93 -> h.setFrameRate(SetFrameRateCall(r))
-        94 -> h.setTabTitle(SetTabTitleCall(r))
-        95 -> h.presentSheet(PresentSheetCall(r))
-        96 -> h.dismissSheet(DismissSheetCall(r))
-        97 -> h.setSheetDetent(SetSheetDetentCall(r))
-        98 -> h.setTitleScroll(SetTitleScrollCall(r))
-        99 -> h.pictureInPicture(PictureInPictureCall(r))
-        100 -> { h.releasePictureInPicture(ReleasePictureInPictureCall(r)).encode(w); return w.toByteArray() }
-        101 -> h.togglePictureInPicture(TogglePictureInPictureCall(r))
-        102 -> h.pictureInPictureRestored(PictureInPictureRestoredCall(r))
-        103 -> h.setAppBadge(SetAppBadgeCall(r))
-        104 -> { h.newDataStore(NewDataStoreCall(r)).encode(w); return w.toByteArray() }
-        105 -> h.closeDataStore(CloseDataStoreCall(r))
-        106 -> h.listCookies(ListCookiesCall(r))
-        107 -> h.setCookie(SetCookieCall(r))
-        108 -> h.deleteCookie(DeleteCookieCall(r))
-        109 -> h.clearSiteData(ClearSiteDataCall(r))
+        71 -> h.showActionSheet(ShowActionSheetCall(r))
+        72 -> h.setBarItems(SetBarItemsCall(r))
+        73 -> h.pluginCall(PluginCallCall(r))
+        74 -> { h.audioOpen(AudioOpenCall(r)).encode(w); return w.toByteArray() }
+        75 -> { h.audioWrite(AudioWriteCall(r)).encode(w); return w.toByteArray() }
+        76 -> { h.audioClose().encode(w); return w.toByteArray() }
+        77 -> h.haptic(HapticCall(r))
+        78 -> h.requestFrame(RequestFrameCall(r))
+        79 -> h.setTextInput(SetTextInputCall(r))
+        80 -> h.setCursor(SetCursorCall(r))
+        81 -> h.accessibilityChanged(AccessibilityChangedCall(r))
+        82 -> h.announce(AnnounceCall(r))
+        83 -> h.showMenu(ShowMenuCall(r))
+        84 -> h.hideMenu(HideMenuCall(r))
+        85 -> h.setBackAvailable(SetBackAvailableCall(r))
+        86 -> h.showMagnifier(ShowMagnifierCall(r))
+        87 -> h.hideMagnifier(HideMagnifierCall(r))
+        88 -> { h.textMetrics(TextMetricsCall(r)).encode(w); return w.toByteArray() }
+        89 -> { h.measureText(MeasureTextCall(r)).encode(w); return w.toByteArray() }
+        90 -> { h.textAdvances(TextAdvancesCall(r)).encode(w); return w.toByteArray() }
+        91 -> { h.measureTextRun(MeasureTextRunCall(r)).encode(w); return w.toByteArray() }
+        92 -> { h.drawText(DrawTextCall(r)).encode(w); return w.toByteArray() }
+        93 -> { h.registerFont(RegisterFontCall(r)).encode(w); return w.toByteArray() }
+        94 -> h.setFrameRate(SetFrameRateCall(r))
+        95 -> h.setTabTitle(SetTabTitleCall(r))
+        96 -> h.presentSheet(PresentSheetCall(r))
+        97 -> h.dismissSheet(DismissSheetCall(r))
+        98 -> h.setSheetDetent(SetSheetDetentCall(r))
+        99 -> h.setTitleScroll(SetTitleScrollCall(r))
+        100 -> h.pictureInPicture(PictureInPictureCall(r))
+        101 -> { h.releasePictureInPicture(ReleasePictureInPictureCall(r)).encode(w); return w.toByteArray() }
+        102 -> h.togglePictureInPicture(TogglePictureInPictureCall(r))
+        103 -> h.pictureInPictureRestored(PictureInPictureRestoredCall(r))
+        104 -> h.setAppBadge(SetAppBadgeCall(r))
+        105 -> { h.newDataStore(NewDataStoreCall(r)).encode(w); return w.toByteArray() }
+        106 -> h.closeDataStore(CloseDataStoreCall(r))
+        107 -> h.listCookies(ListCookiesCall(r))
+        108 -> h.setCookie(SetCookieCall(r))
+        109 -> h.deleteCookie(DeleteCookieCall(r))
+        110 -> h.clearSiteData(ClearSiteDataCall(r))
     }
     return null
 }
@@ -2556,10 +2591,18 @@ object Event {
         w.int(index)
         return w.toByteArray()
     }
+    /** the index of the chosen button of ShowActionSheet, or -1 when cancelled/dismissed */
+    @JvmStatic fun actionSheetPicked(req: Long, index: Long): ByteArray {
+        val w = WireWriter()
+        w.uvarint(77)
+        w.int(req)
+        w.int(index)
+        return w.toByteArray()
+    }
     /** the answer to a call of a website data store: Cookies are ListCookies' lines; Unsupported tells the store cannot do what was asked */
     @JvmStatic fun siteDataDone(req: Long, cookies: List<String>, error: String, unsupported: Boolean): ByteArray {
         val w = WireWriter()
-        w.uvarint(77)
+        w.uvarint(78)
         w.int(req)
         w.strings(cookies)
         w.string(error)

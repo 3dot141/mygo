@@ -76,8 +76,11 @@ type DiffState struct {
 	Connectors bool
 	// NoBackground leaves changed lines without their tint, and
 	// NoLineNumbers the gutter without numbers.
+	// CompactGutter tightens the single-column line number gutter for narrow
+	// mobile viewports while preserving change bars and line selection.
 	NoBackground  bool
 	NoLineNumbers bool
+	CompactGutter bool
 	// Wrap wraps long lines rather than scrolling them sideways.
 	Wrap bool
 	// FitContent makes the viewer as high as its lines, as a file of a
@@ -891,15 +894,22 @@ func (d *DiffState) sideOptions(old bool) options {
 		maxLine = max(maxLine, pt.maxLine)
 	}
 	digits := max(3, len(strconv.Itoa(maxLine)))
+	if d.CompactGutter {
+		digits = max(2, len(strconv.Itoa(maxLine)))
+	}
 	o := options{
 		readOnly: old && !d.oldEditable() || !old && !d.Editable, font: d.Font, lineHeight: d.LineHeight, tabSize: d.TabSize,
 		wrap: d.Wrap, lineNumbers: LineNumbersOn, whitespace: WhitespaceNone, autoClose: true, bracketColors: d.BracketColors,
 		theme: d.Theme, bindings: d.Bindings, multiCursorModifier: d.MultiCursorModifier, fitContent: d.FitContent, minDigits: digits,
+		compactGutter: d.CompactGutter,
 		scrollPastEnd:  d.ScrollPastEnd && !d.FitContent,
 		keepScrollbars: d.KeepScrollbars, hideScrollbars: d.NoScrollbars,
 		noInvisibles:  d.NoInvisibleCharacters,
 		noCaretFind:   d.NoCaretFind,
 		renderFindBar: d.RenderFindBar, renderGoToLine: d.RenderGoToLine,
+	}
+	if d.CompactGutter {
+		o.gutterPad = 2
 	}
 	o.scrollMargin = defaultScrollMargin
 	if d.NoLineNumbers {

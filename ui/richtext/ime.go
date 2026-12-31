@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/internal/rope"
 	"github.com/egoist/mygo/internal/text"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -313,6 +314,12 @@ func (ed *editor) SetTextSelection(r ui.TextInputRange) {
 	ed.hasDesired = false
 	ed.doc.coalesce = false
 	ed.setSel(ed.runeOfUnits(r.Start), ed.runeOfUnits(r.End), text.Downstream)
+}
+
+// HandleColor returns the editor's caret color so touch selection handles
+// match the editor's caret and accent tint.
+func (ed *editor) HandleColor() style.Color {
+	return ed.look.Caret
 }
 
 // BoundsForRange returns the box of range r of the text with the

@@ -106,10 +106,41 @@ final class ImagePickerPlugin: NSObject, MyGoPlugin, PHPickerViewControllerDeleg
         group.notify(queue: .main) { reply(.success(["paths": paths.compactMap { $0 }])) }
     }
 
+    /// Converts wide-gamut (Display P3 / HDR) camera photos to upright 8-bit sRGB JPEG.
+    private static func encodeSRGBJPEG(from image: UIImage, quality: CGFloat) -> Data? {
+        let pxW = Int(round(image.size.width * image.scale))
+        let pxH = Int(round(image.size.height * image.scale))
+        guard pxW > 0, pxH > 0, let srgb = CGColorSpace(name: CGColorSpace.sRGB) else {
+            return image.jpegData(compressionQuality: quality)
+        }
+        let bitmapInfo = CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: pxW,
+            height: pxH,
+            bitsPerComponent: 8,
+            bytesPerRow: pxW * 4,
+            space: srgb,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return image.jpegData(compressionQuality: quality)
+        }
+        ctx.interpolationQuality = .high
+        ctx.translateBy(x: 0, y: CGFloat(pxH))
+        ctx.scaleBy(x: 1, y: -1)
+        UIGraphicsPushContext(ctx)
+        image.draw(in: CGRect(x: 0, y: 0, width: pxW, height: pxH))
+        UIGraphicsPopContext()
+        guard let cg = ctx.makeImage() else {
+            return image.jpegData(compressionQuality: quality)
+        }
+        return UIImage(cgImage: cg, scale: 1, orientation: .up).jpegData(compressionQuality: quality)
+    }
+
     func imagePickerController(_ vc: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
         vc.dismiss(animated: true)
         guard let reply = waiting.removeValue(forKey: vc) else { return }
-        guard let image = info[.originalImage] as? UIImage, let jpeg = image.jpegData(compressionQuality: 0.9) else {
+        guard let image = info[.originalImage] as? UIImage, let jpeg = Self.encodeSRGBJPEG(from: image, quality: 0.9) else {
             reply(.failure(PluginFailure("Failed", "no photo")))
             return
         }

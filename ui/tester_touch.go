@@ -25,6 +25,22 @@ func (t *Tester) FingerUp(p Point) {
 	t.Frame()
 }
 
+// FingerDownClicks puts a finger down at p with the given multi-tap click count
+// (1=single tap, 2=double tap, 3=triple tap), matching mobile surface.touch.
+func (t *Tester) FingerDownClicks(p Point, clicks int) {
+	t.e.enableTouch()
+	t.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(p.X), Y: float64(p.Y), Touch: true})
+	t.e.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(p.X), Y: float64(p.Y), Clicks: max(clicks, 1), Touch: true})
+	t.Frame()
+}
+
+// FingerUpClicks lifts a finger at p with the given multi-tap click count.
+func (t *Tester) FingerUpClicks(p Point, clicks int) {
+	t.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(p.X), Y: float64(p.Y), Clicks: max(clicks, 1), Touch: true})
+	t.e.event(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
+	t.Frame()
+}
+
 // CancelPress ends the pointer's press as the system does when it takes
 // it (Pointer Events' pointercancel): what was pressed hears a
 // PointerCancel and clicks nothing.
@@ -76,6 +92,23 @@ func (t *Tester) SetReserved(r Reserved) {
 // else animates: the window asks for frames until it stops.
 func (t *Tester) FingersMoving() bool { return t.e.fingersMove }
 
+// EnableBounceOverscroll configures this Tester to use iOS-style rubber-band
+// bounce overscroll (required to exercise PullToRefresh and bounce physics on
+// desktop test hosts). Tester.Close restores the previous mode.
+func (t *Tester) EnableBounceOverscroll() {
+	if !t.restoreOverscroll {
+		t.prevOverscroll = overscrollKind
+		t.restoreOverscroll = true
+	}
+	overscrollKind = overscrollBounce
+	t.e.enableTouch()
+}
+
+// Haptics returns the haptic kinds triggered by touch gestures on this Tester.
+func (t *Tester) Haptics() []string {
+	return append([]string(nil), t.h.touch.haptics...)
+}
+
 // testTouch is a Tester's window as a touch screen's surface: it keeps
 // the edit menu and the magnifier showing.
 type testTouch struct {
@@ -83,13 +116,14 @@ type testTouch struct {
 	menuAt    Point
 	menuText  string
 	magnifier *Point
+	haptics   []string
 }
 
 func (h *testHost) touchSurface() platform.TouchSurface { return &h.touch }
 
 func (h *testHost) stackSurface() platform.StackSurface { return h.stack }
 
-func (s *testTouch) Haptic(string) {}
+func (s *testTouch) Haptic(kind string) { s.haptics = append(s.haptics, kind) }
 func (s *testTouch) ShowEditMenu(x, y float64, actions []string, text string) {
 	s.menu, s.menuAt, s.menuText = actions, Point{float32(x), float32(y)}, text
 }

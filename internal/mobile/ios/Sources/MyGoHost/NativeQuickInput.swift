@@ -15,6 +15,9 @@ final class NativeQuickInputOverlayView: UIView, UITextFieldDelegate {
         let label: String
         let placeholder: String
         let actionOnly: Bool
+        let iconPNG: [UInt8]
+        let iconTemplate: Bool
+        let iconSize: CGFloat
     }
 
     private final class Entry {
@@ -28,6 +31,9 @@ final class NativeQuickInputOverlayView: UIView, UITextFieldDelegate {
         var clip: CGRect = .zero
         var covers: [CGRect] = []
         var symbol: String = ""
+        var iconPNG: [UInt8] = []
+        var iconTemplate: Bool = true
+        var iconSize: CGFloat = 0
         var label: String = ""
         var placeholder: String = ""
         var actionOnly: Bool = false
@@ -116,6 +122,7 @@ final class NativeQuickInputOverlayView: UIView, UITextFieldDelegate {
     private var entries: [Int: Entry] = [:]
     private var order: [Int] = []
     private var windowID: Int = 0
+    private var hasShownButton = false
     private var expandedAnchorID: Int?
     private var keyboardHeight: CGFloat = 0
 
@@ -195,11 +202,14 @@ final class NativeQuickInputOverlayView: UIView, UITextFieldDelegate {
             activeIDs.insert(spec.anchorID)
             newOrder.append(spec.anchorID)
 
+            let isNew: Bool
             let entry: Entry
             if let existing = entries[spec.anchorID] {
                 entry = existing
+                isNew = false
             } else {
                 entry = Entry(anchorID: spec.anchorID)
+                isNew = true
                 entry.iconButton.tag = spec.anchorID
                 entry.iconButton.addTarget(self, action: #selector(iconTapped(_:)), for: .touchUpInside)
                 let lp = UILongPressGestureRecognizer(target: self, action: #selector(iconLongPressed(_:)))
@@ -220,6 +230,7 @@ final class NativeQuickInputOverlayView: UIView, UITextFieldDelegate {
                 addSubview(entry.glassView)
             }
 
+            let prevFrame = entry.collapsedFrame
             entry.collapsedFrame = spec.frame
             entry.clip = spec.clip
             entry.covers = spec.covers
@@ -228,18 +239,37 @@ final class NativeQuickInputOverlayView: UIView, UITextFieldDelegate {
                 setExpanded(false, for: spec.anchorID)
             }
 
-            if entry.symbol != spec.symbol || entry.iconButton.image(for: .normal) == nil {
+            let iconChanged = entry.symbol != spec.symbol ||
+                entry.iconPNG != spec.iconPNG ||
+                entry.iconTemplate != spec.iconTemplate ||
+                entry.iconSize != spec.iconSize ||
+                entry.iconButton.image(for: .normal) == nil
+            if iconChanged {
                 entry.symbol = spec.symbol
-                let symName = spec.symbol.isEmpty ? "sparkles" : spec.symbol
-                // Filled symbols like "sparkles" carry ~2.5x ink weight of stroke glyphs ("square.and.pencil", "plus");
-                // use a lighter, slightly smaller configuration so all three dock triggers match optically.
-                let cfg: UIImage.SymbolConfiguration
-                if symName == "sparkles" || symName == "sparkle" {
-                    cfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .thin)
+                entry.iconPNG = spec.iconPNG
+                entry.iconTemplate = spec.iconTemplate
+                entry.iconSize = spec.iconSize
+                if !spec.iconPNG.isEmpty, let raw = UIImage(data: Data(spec.iconPNG)), let cg = raw.cgImage {
+                    let targetPt: CGFloat = spec.iconSize > 0 ? spec.iconSize : 24
+                    let longest = CGFloat(max(cg.width, cg.height))
+                    let scale = max(1, longest / targetPt)
+                    let scaled = UIImage(cgImage: cg, scale: scale, orientation: .up)
+                    let rendered = spec.iconTemplate
+                        ? scaled.withRenderingMode(.alwaysTemplate)
+                        : scaled.withRenderingMode(.alwaysOriginal)
+                    entry.iconButton.setImage(rendered, for: .normal)
                 } else {
-                    cfg = UIImage.SymbolConfiguration(pointSize: 19, weight: .regular)
+                    let symName = spec.symbol.isEmpty ? "sparkles" : spec.symbol
+                    // Filled symbols like "sparkles" carry ~2.5x ink weight of stroke glyphs ("square.and.pencil", "plus");
+                    // use a lighter, slightly smaller configuration so all three dock triggers match optically.
+                    let cfg: UIImage.SymbolConfiguration
+                    if symName == "sparkles" || symName == "sparkle" {
+                        cfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .thin)
+                    } else {
+                        cfg = UIImage.SymbolConfiguration(pointSize: 19, weight: .regular)
+                    }
+                    entry.iconButton.setImage(UIImage(systemName: symName, withConfiguration: cfg), for: .normal)
                 }
-                entry.iconButton.setImage(UIImage(systemName: symName, withConfiguration: cfg), for: .normal)
             }
             if entry.label != spec.label {
                 entry.label = spec.label
@@ -253,22 +283,50 @@ final class NativeQuickInputOverlayView: UIView, UITextFieldDelegate {
             if !entry.expanded {
                 let center = CGPoint(x: spec.frame.midX, y: spec.frame.midY)
                 let occluded = spec.covers.contains { $0.contains(center) }
-                entry.glassView.isHidden = spec.clip.isEmpty || spec.frame.isEmpty || occluded
-                entry.glassView.frame = spec.frame
-                entry.layoutSubviewsForState()
+                let hidden = spec.clip.isEmpty || spec.frame.isEmpty || occluded
+                entry.glassView.isHidden = hidden
+                if prevFrame != spec.frame || isNew {
+                    entry.glassView.bounds = CGRect(origin: .zero, size: spec.frame.size)
+                    entry.glassView.center = center
+                    entry.layoutSubviewsForState()
+                }
+                if isNew && !hidden && hasShownButton {
+                    entry.glassView.alpha = 0
+                    entry.glassView.transform = CGAffineTransform(translationX: 0, y: 12)
+                    UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                        entry.glassView.alpha = 1
+                        entry.glassView.transform = .identity
+                    }
+                }
+                if !hidden {
+                    hasShownButton = true
+                }
             }
             bringSubviewToFront(entry.glassView)
         }
 
         order = newOrder
         for (id, entry) in entries where !activeIDs.contains(id) {
+            entries.removeValue(forKey: id)
             if expandedAnchorID == id {
                 entry.textField.resignFirstResponder()
                 expandedAnchorID = nil
                 backdrop.isHidden = true
+                entry.glassView.removeFromSuperview()
+                continue
             }
-            entry.glassView.removeFromSuperview()
-            entries.removeValue(forKey: id)
+            let v = entry.glassView
+            v.isUserInteractionEnabled = false
+            if v.isHidden || v.alpha <= 0.01 {
+                v.removeFromSuperview()
+            } else {
+                UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+                    v.alpha = 0
+                    v.transform = CGAffineTransform(translationX: 0, y: 18)
+                } completion: { _ in
+                    v.removeFromSuperview()
+                }
+            }
         }
     }
 
@@ -434,9 +492,13 @@ final class NativeQuickInputOverlayView: UIView, UITextFieldDelegate {
                 let label = r.string()
                 let placeholder = r.string()
                 let actionOnly = r.bool()
+                let iconPNG: [UInt8] = r.at < buf.count ? r.bytes() : []
+                let iconTemplate: Bool = r.at < buf.count ? r.bool() : true
+                let iconSize: CGFloat = r.at < buf.count ? CGFloat(r.float()) : 0
                 out.append(AnchorSpec(
                     anchorID: anchorID, frame: frame, clip: clip, covers: covers,
-                    symbol: symbol, label: label, placeholder: placeholder, actionOnly: actionOnly
+                    symbol: symbol, label: label, placeholder: placeholder, actionOnly: actionOnly,
+                    iconPNG: iconPNG, iconTemplate: iconTemplate, iconSize: iconSize
                 ))
             }
             return out

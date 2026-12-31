@@ -347,7 +347,7 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect, 
 			nr := rowLayout{pieces: []rowPiece{{to: len(num), l: lay, ascii: true, width: lay.Width}}, to: len(num)}
 			var nc runColors
 			col := look.number
-			ed.view.paintRow(p, &lineLayout{disp: num}, &nr, r.X+ed.gutterW-4-ed.view.charWidth*0.5-lay.Width, pl.y, -1e9, 2e9, &nc, func(int, style.Color) style.Color { return col })
+			ed.view.paintRow(p, &lineLayout{disp: num}, &nr, r.X+ed.gutterW-ed.gutterNumberInset()-lay.Width, pl.y, -1e9, 2e9, &nc, func(int, style.Color) style.Color { return col })
 		}
 		// The old side's marks are the rest of the new side's (sideMarks).
 		ed.paintLineMarks(p, ed.o.outerMarks, pl.line, r.X+ed.markLeft(), pl.y)

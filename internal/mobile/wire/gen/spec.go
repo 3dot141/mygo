@@ -146,6 +146,10 @@ var calls = []msg{
 		args: []field{f("ID", "int"), f("Inputs", "bytes")}},
 	{name: "PlaceNativeTabDocks", doc: "native Liquid Glass floating tab bar capsules placed over a surface (iOS 26+ UIGlassEffect)",
 		args: []field{f("ID", "int"), f("Docks", "bytes")}},
+	{name: "ShowActionSheet", doc: "native action sheet / confirmation dialog (iOS UIAlertController .actionSheet with Liquid Glass popover anchoring on iOS 26+); ActionSheetPicked answers with the chosen button index or -1 when cancelled/dismissed",
+		args: []field{f("ID", "int"), f("Req", "int"), f("Title", "string"), f("Message", "string"), f("Cancel", "string"),
+			f("Labels", "strings"), f("Destructive", "bools"), f("Disabled", "bools"),
+			f("AnchorID", "int"), f("AnchorX", "float"), f("AnchorY", "float"), f("AnchorW", "float"), f("AnchorH", "float")}},
 	{name: "SetBarItems", doc: "the buttons at the end of the window's navigation bar; BarItemClicked tells which: titles, symbols and icons by index",
 		args: []field{f("ID", "int"), f("Titles", "strings"), f("Symbols", "strings"), f("Icons", "strings")}},
 	{name: "PluginCall", doc: "a call of a plugin's native code: Args and PluginResult's Result are JSON", args: []field{f("Req", "int"),
@@ -346,6 +350,7 @@ var events = []msg{
 	{name: "NativeQuickInputOpen", doc: "a native Liquid Glass quick-input button was long-pressed to open directly", args: []field{f("ID", "int"), f("Anchor", "int")}},
 	{name: "NativeQuickInputExpanded", doc: "a native Liquid Glass quick-input expanded or collapsed", args: []field{f("ID", "int"), f("Anchor", "int"), f("Expanded", "bool")}},
 	{name: "NativeTabDockSelect", doc: "a tab in a native Liquid Glass tab dock was selected by tap or scrub", args: []field{f("ID", "int"), f("Anchor", "int"), f("Index", "int")}},
+	{name: "ActionSheetPicked", doc: "the index of the chosen button of ShowActionSheet, or -1 when cancelled/dismissed", args: []field{f("Req", "int"), f("Index", "int")}},
 
 	{name: "SiteDataDone", doc: "the answer to a call of a website data store: Cookies are ListCookies' lines; Unsupported tells the store cannot do what was asked",
 		args: []field{f("Req", "int"), f("Cookies", "strings"), f("Error", "string"), f("Unsupported", "bool")}},

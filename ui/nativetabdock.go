@@ -149,7 +149,7 @@ func (nt *nativeTabDocks) place() {
 
 	var list []platform.NativeTabDockPlacement
 	for _, ne := range elems {
-		if !e.alive(ne.id, ne.gen) || !e.shown(ne.id) || !e.n(ne.id).painted {
+		if !e.alive(ne.id, ne.gen) || !e.shown(ne.id) || !e.n(ne.id).painted || e.isInert(ne.id) {
 			continue
 		}
 		b := e.absRect(ne.id)

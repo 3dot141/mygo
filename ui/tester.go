@@ -39,8 +39,10 @@ type Tester struct {
 	blurred nodeID
 	// ptr and pressure are the pointer's device and its pressure
 	// (UsePointer).
-	ptr      PointerType
-	pressure float32
+	ptr               PointerType
+	pressure          float32
+	restoreOverscroll bool
+	prevOverscroll    overscroll
 }
 
 // testHost is a Tester's window.
@@ -983,6 +985,10 @@ func (t *Tester) CloseMenu() {
 // something that lives on, as a signal of the app's. The Tester is not
 // used after.
 func (t *Tester) Close() {
+	if t.restoreOverscroll {
+		overscrollKind = t.prevOverscroll
+		t.restoreOverscroll = false
+	}
 	t.e.close()
 	t.h.last = nil
 	t.h.damage = nil

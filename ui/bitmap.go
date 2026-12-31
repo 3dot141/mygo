@@ -66,6 +66,11 @@ func weakOf[T any, P interface {
 // Unlike DecodeBitmap it does not keep data, so that its bitmap holds
 // only its pixels, and ReleasePixels leaves them.
 func DecodeBitmapScaled(data []byte, maxSide int) (*Bitmap, error) {
+	if darwinColorManaged && hasEmbeddedColorProfile(data) {
+		if s, ok := decodeImageColorManagedScaled(data, maxSide); ok {
+			return &Bitmap{img: s, w: s.W, h: s.H}, nil
+		}
+	}
 	if s, ok := decodeBitmapScaledPNG(data, maxSide); ok {
 		return &Bitmap{img: s, w: s.W, h: s.H}, nil
 	}
@@ -74,6 +79,11 @@ func DecodeBitmapScaled(data []byte, maxSide int) (*Bitmap, error) {
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
+		if darwinColorManaged && errors.Is(err, image.ErrFormat) {
+			if s, ok := decodeImageColorManagedScaled(data, maxSide); ok {
+				return &Bitmap{img: s, w: s.W, h: s.H}, nil
+			}
+		}
 		return nil, err
 	}
 	// Shrunk before it is turned upright, and never whole in RGBA, which for
@@ -83,6 +93,26 @@ func DecodeBitmapScaled(data []byte, maxSide int) (*Bitmap, error) {
 		s = orient(s, o)
 	}
 	return &Bitmap{img: s, w: s.W, h: s.H}, nil
+}
+
+// RGBA returns a copy of the bitmap's premultiplied RGBA pixels as a standard
+// *image.RGBA, or nil if the bitmap has no CPU pixels available.
+func (b *Bitmap) RGBA() *image.RGBA {
+	if b == nil || b.img == nil || b.img.W <= 0 || b.img.H <= 0 {
+		return nil
+	}
+	src := b.img.Pixels()
+	want := 4 * b.img.W * b.img.H
+	if len(src) < want {
+		return nil
+	}
+	pix := make([]byte, want)
+	copy(pix, src[:want])
+	return &image.RGBA{
+		Pix:    pix,
+		Stride: 4 * b.img.W,
+		Rect:   image.Rect(0, 0, b.img.W, b.img.H),
+	}
 }
 
 // ImageSize returns the size Image shows src at by default, in DIPs: a
@@ -193,8 +223,18 @@ func decodeImage(data []byte) (*scene.Image, error) {
 	if pngTooShort(data) {
 		return nil, png.FormatError("not enough pixel data")
 	}
+	if darwinColorManaged && hasEmbeddedColorProfile(data) {
+		if s, ok := decodeImageColorManaged(data); ok {
+			return s, nil
+		}
+	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
+		if darwinColorManaged && errors.Is(err, image.ErrFormat) {
+			if s, ok := decodeImageColorManaged(data); ok {
+				return s, nil
+			}
+		}
 		return nil, err
 	}
 	s := scene.NewImage(img)
@@ -202,6 +242,66 @@ func decodeImage(data []byte) (*scene.Image, error) {
 		s = orient(s, o)
 	}
 	return s, nil
+}
+
+// hasEmbeddedColorProfile reports whether a PNG or JPEG carries an embedded
+// ICC / CICP color profile (such as Display P3 from iOS/macOS cameras and
+// screenshots) that Go's stdlib image decoders ignore.
+func hasEmbeddedColorProfile(data []byte) bool {
+	// PNG: scan chunks before IDAT for iCCP or cICP.
+	if len(data) >= 8 && string(data[:8]) == "\x89PNG\r\n\x1a\n" {
+		i := 8
+		for i+12 <= len(data) {
+			n := int(data[i])<<24 | int(data[i+1])<<16 | int(data[i+2])<<8 | int(data[i+3])
+			if n < 0 || i+12+n > len(data) {
+				break
+			}
+			typ := string(data[i+4 : i+8])
+			if typ == "iCCP" || typ == "cICP" {
+				return true
+			}
+			if typ == "IDAT" || typ == "IEND" {
+				return false
+			}
+			i += 12 + n
+		}
+		return false
+	}
+	// JPEG: scan segments before SOS (0xFF 0xDA) for APP2 "ICC_PROFILE\x00".
+	if len(data) >= 4 && data[0] == 0xFF && data[1] == 0xD8 {
+		i := 2
+		for i+4 <= len(data) {
+			if data[i] != 0xFF {
+				break
+			}
+			for i < len(data) && data[i] == 0xFF {
+				i++
+			}
+			if i >= len(data) {
+				break
+			}
+			marker := data[i]
+			i++
+			if marker == 0xDA || marker == 0xD9 {
+				return false
+			}
+			if marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+				continue
+			}
+			if i+2 > len(data) {
+				break
+			}
+			segLen := int(data[i])<<8 | int(data[i+1])
+			if segLen < 2 || i+segLen > len(data) {
+				break
+			}
+			if marker == 0xE2 && segLen >= 14 && string(data[i+2:i+14]) == "ICC_PROFILE\x00" {
+				return true
+			}
+			i += segLen
+		}
+	}
+	return false
 }
 
 // maxDeflateRatio is the most a deflate stream inflates by: a match of

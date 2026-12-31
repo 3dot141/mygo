@@ -254,8 +254,8 @@ func (v *routeView) peekStart(prev *routeEntry) {
 		inner.shown = target
 	}
 	prev.restoring = false
-	e.setSlideLayer(under.frame.id, true, false)
-	e.setSlideLayer(shown.frame.id, true, false)
+	e.setSlideLayer(under.frame.id, true, true)
+	e.setSlideLayer(shown.frame.id, true, true)
 	upper, lower, _ := v.slide()
 	side := float32(1)
 	if e.rtlAt(v.stage.id) {
@@ -342,6 +342,44 @@ func swipeSettleAnim(pg *routePage, anim Animation, remaining, towardVel float32
 	return anim
 }
 
+// maxSwipeVel caps release velocity (in page-width fractions per second)
+// seeded into a spring settle track so flick momentum feels brisk without
+// extreme overshoot or numerical spikes.
+const maxSwipeVel = 6
+
+func clampSwipeVel(v float32) float32 {
+	if v > maxSwipeVel {
+		return maxSwipeVel
+	}
+	if v < -maxSwipeVel {
+		return -maxSwipeVel
+	}
+	return v
+}
+
+// setPoseXPercentVelocity seeds the initial Pose.XPercent velocity (in
+// percentage points per second) on id's active spring pose track so an
+// interactive swipe settle seamlessly inherits finger momentum.
+func (e *engine) setPoseXPercentVelocity(id nodeID, vel float64) {
+	if vel == 0 {
+		return
+	}
+	x := e.ext[id]
+	if x == nil || x.more.motion == nil {
+		return
+	}
+	t := x.more.motion.tracks[propPose]
+	if t == nil || t.curve || !t.moving || t.n <= 2 {
+		return
+	}
+	t.velocity[2] = vel
+}
+
+// pageMoving reports whether pg currently has an active motion track.
+func pageMoving(e *engine, pg *routePage) bool {
+	return pg != nil && pg.frame.Valid() && e.n(pg.frame.id).flags&flagMoving != 0
+}
+
 // peekGiveUp slides the page shown back over the page before, which then
 // hides. It does nothing once the gesture ended or was given up.
 func (v *routeView) peekGiveUp() {
@@ -351,7 +389,8 @@ func (v *routeView) peekGiveUp() {
 	e := v.c.e
 	upper, lower, at := v.slide()
 	x := v.peekX
-	vel := -v.peekVel // positive when moving back toward x=0
+	rawVel := clampSwipeVel(v.peekVel)
+	vel := -rawVel // positive when moving back toward x=0
 	v.peekX = 0
 	v.peekVel = 0
 	p := v.peek
@@ -360,22 +399,53 @@ func (v *routeView) peekGiveUp() {
 		e.motion = motionCode{}
 	}
 	tr := &Transition{Animation: anim, Pose: true}
-	move := func(pg *routePage, from, to cstyle) {
+	move := func(pg *routePage, from, to cstyle, pctVel float64) {
 		v.still(pg)
 		e.clearPeekPose(pg.frame.id)
 		pg.frame.baseResolved(&to)
 		e.animateWith(pg.frame.id, &from, &to, tr, anim)
+		if anim.Duration == 0 && pctVel != 0 {
+			e.setPoseXPercentVelocity(pg.frame.id, pctVel)
+		}
 	}
-	if shown := v.pages[v.shown]; shown != nil {
-		move(shown, at(upper, 100*x), upper)
+	shown := v.pages[v.shown]
+	if shown != nil {
+		move(shown, at(upper, 100*x), upper, float64(100*rawVel*p.side))
 	}
-	move(p.under, at(lower, -30*(1-x)), at(lower, -30))
-	p.settle = e.settleAfter(anim.length()+anim.Delay, func() {
+	move(p.under, at(lower, -30*(1-x)), at(lower, -30), float64(30*rawVel*p.side))
+	if p.settle != nil {
+		p.settle()
+	}
+	finish := func() {
 		p.settle = nil
 		if v.peek == p {
 			v.unpeek(true)
 		}
-	})
+	}
+	if anim.Duration == 0 {
+		// Spring settle: Pose.XPercent travels up to 100 units whereas
+		// SpringOptions.SettleTime measures unit travel (1 -> 0). End once
+		// both spring tracks actually come to rest, with a safety fallback.
+		stop := e.settleAfter(max(anim.length()*4, 3*time.Second)+anim.Delay, finish)
+		var watch *FrameLoop
+		watch = newFrameLoop(e, func(Frame) bool {
+			if v.peek != p {
+				return false
+			}
+			if !pageMoving(e, shown) && !pageMoving(e, p.under) {
+				finish()
+				return false
+			}
+			return true
+		})
+		watch.Start()
+		p.settle = func() {
+			stop()
+			watch.Stop()
+		}
+	} else {
+		p.settle = e.settleAfter(anim.length()+anim.Delay, finish)
+	}
 	e.wake()
 }
 

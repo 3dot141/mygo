@@ -203,7 +203,8 @@ func (r *Renderer) SetPost(post func(func())) {
 // layerChanges reports whether drawing s at scale changes the layer, its
 // drawables' size, format, or opacity.
 func (r *Renderer) layerChanges(s *scene.Scene, scale float64, opaque bool) bool {
-	return r.layerWide != r.wide || (!r.layerReadable && len(s.Effects) > 0) || r.willChangeOpaque(opaque) ||
+	wantEDR := r.wide && s.HasHDRSurface()
+	return r.layerWide != r.wide || r.layerEDR != wantEDR || (!r.layerReadable && len(s.Effects) > 0) || r.willChangeOpaque(opaque) ||
 		s.Width != r.w || s.Height != r.h || scale != r.scale || r.trimmed ||
 		msgRect(r.superlayer, sel("bounds")) != r.bounds
 }

@@ -1219,10 +1219,10 @@ func (v *routeView) showPage(parentActive bool) {
 		}
 	}
 	// Continue the gesture only for the entry it previewed.
-	swiped := float32(-1)
+	swiped, swipeVel := float32(-1), float32(0)
 	if v.unpeek != nil {
 		if v.peek != nil && v.peek.entry == cur {
-			swiped = v.peekX
+			swiped, swipeVel = v.peekX, v.peekVel
 		}
 		v.unpeek(swiped < 0)
 	}
@@ -1238,7 +1238,7 @@ func (v *routeView) showPage(parentActive bool) {
 	if _, isLayout := r.layouts[id]; !isLayout {
 		cur.restoring = false
 	}
-	if old != nil && !v.transition(old, pg, from, cur.loc, swiped) {
+	if old != nil && !v.transition(old, pg, from, cur.loc, swiped, swipeVel) {
 		old.hide()
 		if swiped >= 0 {
 			// Shown at once: what the gesture posed stands as before.
@@ -1344,7 +1344,7 @@ func (v *routeView) make(id uint64, cur *routeEntry, active bool) *routePage {
 // from, and reports whether old stays in sight while it goes. A gesture
 // going back that took old swiped of the way (0 to 1, -1 for none) has
 // it slide on from there.
-func (v *routeView) transition(old, pg *routePage, from, to string, swiped float32) bool {
+func (v *routeView) transition(old, pg *routePage, from, to string, swiped, rawVel float32) bool {
 	r, e := v.r, v.c.e
 	// Going back undoes the transition of the page we leave.
 	owner := pg
@@ -1387,9 +1387,10 @@ func (v *routeView) transition(old, pg *routePage, from, to string, swiped float
 		e.motion = motionCode{}
 	}
 	anim := owner.animation(dir)
+	swipeVel := float32(0)
 	if swiped >= 0 && swiped < 1 {
-		anim = swipeSettleAnim(owner, anim, 1-swiped, v.peekVel)
-		v.peekVel = 0
+		swipeVel = clampSwipeVel(rawVel)
+		anim = swipeSettleAnim(owner, anim, 1-swiped, swipeVel)
 	}
 	tr := &Transition{Animation: anim, Opacity: true, Pose: true}
 	page := pageStyle()
@@ -1452,18 +1453,38 @@ func (v *routeView) transition(old, pg *routePage, from, to string, swiped float
 			s := max(swiped, 0)
 			move(old, at(upper, far*s), out(at(upper, far)))
 			move(pg, at(lower, under*(1-s)), lower)
+			if anim.Duration == 0 && swiped >= 0 && swipeVel != 0 && !(kind == PageSlideFade && swiped <= 0) {
+				side := float32(1)
+				if e.rtlAt(v.stage.id) {
+					side = -1
+				}
+				e.setPoseXPercentVelocity(old.frame.id, float64(far*swipeVel*side))
+				e.setPoseXPercentVelocity(pg.frame.id, float64(-under*swipeVel*side))
+			}
 		}
 	}
 	v.moving = pages
 	if pages[0] != nil {
 		e.inertRoots = append(e.inertRoots, old.frame.id)
 	}
-	v.settle = e.settleAfter(anim.length()+anim.Delay, v.done)
+	settleDur := anim.length() + anim.Delay
+	if anim.Duration == 0 {
+		// Spring settle: Pose.XPercent travels up to 100 units whereas
+		// SpringOptions.SettleTime measures unit travel (1 -> 0). Complete
+		// via v.watch once both spring tracks reach rest, keeping a generous
+		// fallback timer.
+		settleDur = max(anim.length()*4, 3*time.Second) + anim.Delay
+	}
+	v.settle = e.settleAfter(settleDur, v.done)
 	v.watch = newFrameLoop(e, func(Frame) bool {
 		if v.settle == nil {
 			return false
 		}
 		if owner.pageTransition() == PageNone || e.instant || e.reduceMotion && dir != 0 {
+			v.done()
+			return false
+		}
+		if anim.Duration == 0 && !pageMoving(e, pages[0]) && !pageMoving(e, pages[1]) {
 			v.done()
 			return false
 		}
@@ -1488,12 +1509,23 @@ func (e *engine) settleAfter(d time.Duration, done func()) (cancel func()) {
 	watch := newFrameLoop(e, func(f Frame) bool {
 		if excess := f.Now.Sub(start) - first; excess > 0 && !fired {
 			stop()
-			stop = e.schedule(start.Add(excess+d).Sub(e.clock()), run)
+			start = start.Add(excess)
+			stop = e.schedule(start.Add(d).Sub(e.clock()), run)
+		}
+		if !fired {
+			e.frameOverruns = append(e.frameOverruns, func(overrun time.Duration) {
+				if fired || overrun <= 0 {
+					return
+				}
+				stop()
+				start = start.Add(overrun)
+				stop = e.schedule(start.Add(d).Sub(e.clock()), run)
+			})
 		}
 		return false
 	})
 	watch.Start()
-	return func() { stop(); watch.Stop() }
+	return func() { fired = true; stop(); watch.Stop() }
 }
 
 // slide readies the stage for a page sliding over another, and returns

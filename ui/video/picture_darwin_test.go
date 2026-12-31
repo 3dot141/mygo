@@ -10,10 +10,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestPicturePixelBuffer checks that a pixel buffer in NV12 or BGRA shows
-// its colors, and that one in a format the renderers do not draw, as the
-// 10-bit frames of HDR video, gives an empty picture rather than its bytes
-// read as NV12.
+// TestPicturePixelBuffer checks that a pixel buffer in NV12, P010 (10-bit
+// x420/xf20), or BGRA shows its colors, and that one in an unsupported format
+// gives an empty picture.
 func TestPicturePixelBuffer(t *testing.T) {
 	if err := loadCoreVideo(); err != nil {
 		t.Fatal(err)
@@ -25,16 +24,17 @@ func TestPicturePixelBuffer(t *testing.T) {
 	var create func(alloc uintptr, w, h uint, format uint32, attrs uintptr, out *uintptr) int32
 	purego.RegisterLibFunc(&create, cv, "CVPixelBufferCreate")
 	for _, tc := range []struct {
-		name   string
-		format uint32
-		planes []byte // what each plane is filled with, white
-		empty  bool
+		name     string
+		format   uint32
+		planes   []byte   // 8-bit plane fills (white)
+		planes16 []uint16 // 16-bit plane fills (white, MSB-aligned 10-bit)
+		empty    bool
 	}{
-		{"BGRA", cvPixelFormatBGRA, []byte{255}, false},
-		{"420v", cvPixelFormat420v, []byte{235, 128}, false},
-		{"420f", cvPixelFormat420f, []byte{255, 128}, false},
-		{"x420, 10 bits", 0x78343230, nil, true},
-		{"2vuy", 0x32767579, nil, true},
+		{"BGRA", cvPixelFormatBGRA, []byte{255}, nil, false},
+		{"420v", cvPixelFormat420v, []byte{235, 128}, nil, false},
+		{"420f", cvPixelFormat420f, []byte{255, 128}, nil, false},
+		{"x420, 10 bits", cvPixelFormatX420, nil, []uint16{940 << 6, 512 << 6}, false},
+		{"2vuy", 0x32767579, nil, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf uintptr
@@ -48,6 +48,15 @@ func TestPicturePixelBuffer(t *testing.T) {
 				pix := unsafe.Slice((*byte)(cvPixelBufferPlaneBase(buf, uint(p))), rows*int(cvPixelBufferPlaneStride(buf, uint(p))))
 				for i := range pix {
 					pix[i] = v
+				}
+			}
+			for p, v := range tc.planes16 {
+				rows := 4 >> p
+				stride := int(cvPixelBufferPlaneStride(buf, uint(p)))
+				pix := unsafe.Slice((*byte)(cvPixelBufferPlaneBase(buf, uint(p))), rows*stride)
+				for i := 0; i+1 < len(pix); i += 2 {
+					pix[i] = byte(v)
+					pix[i+1] = byte(v >> 8)
 				}
 			}
 			cvPixelBufferUnlock(buf, 0)

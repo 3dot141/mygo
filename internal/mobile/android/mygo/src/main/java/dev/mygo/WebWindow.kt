@@ -327,17 +327,22 @@ class WebWindow(context: Context, c: CreateWindowCall) : HostWindow(context, c.i
         override fun shouldOverrideUrlLoading(view: WebView, r: WebResourceRequest): Boolean {
             val url = r.url
             val scheme = url.scheme?.lowercase()
-            if (scheme != "http" && scheme != "https" && scheme != "about" && scheme != "data" && scheme != "blob" && scheme != "javascript") {
-                // mailto:, tel:, other apps' links.
+            val external = scheme != "http" && scheme != "https" && scheme != "about" && scheme != "data" && scheme != "blob" && scheme != "javascript"
+            if (r.isForMainFrame) {
+                val reply = Go.ask(Event.willNavigate(id, url.toString(), true, r.hasGesture(), r.isRedirect, false))
+                if (reply != null && !WillNavigateReply(reply).allow) {
+                    return true
+                }
+            }
+            if (external) {
+                // mailto:, tel:, other apps' links when Go didn't intercept them.
                 try {
                     (HostImpl.activity ?: context).startActivity(Intent(Intent.ACTION_VIEW, url))
                 } catch (_: Exception) {
                 }
                 return true
             }
-            if (!r.isForMainFrame) return false
-            val reply = Go.ask(Event.willNavigate(id, url.toString(), true, r.hasGesture(), r.isRedirect, false))
-            return reply != null && !WillNavigateReply(reply).allow
+            return false
         }
 
         // Android's web view starts a page as it commits it: the page's

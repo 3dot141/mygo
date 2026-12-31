@@ -5,6 +5,7 @@
 
 import UIKit
 import QuartzCore
+import UniformTypeIdentifiers
 
 final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate, UIScribbleInteractionDelegate, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
     private var link: CADisplayLink?
@@ -78,6 +79,9 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         // The window takes text (UITextInput), which iPadOS's Scribble writes
         // into: an Apple Pencil would write there, not press the content.
         addInteraction(UIScribbleInteraction(delegate: self))
+        // Advertise image + plain-text paste acceptance so iOS 16+ keyboard predictive paste bar
+        // ("拷贝的图片") and UIPasteConfigurationSupporting deliver copied images directly.
+        pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: Host.pasteTypeIdentifiers)
         // Coordinates vertical scrolls inside a native sheet with UIKit's
         // sheet pan gesture: fails when the content does not take the drag
         // so the sheet moves natively, and holds off the sheet when a
@@ -282,6 +286,10 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
 
     func placeNativeMenus(_ data: [UInt8]) {
         menuOverlay.apply(data, windowID: id)
+    }
+
+    func nativeMenuAnchorView(_ anchorID: Int) -> UIView? {
+        menuOverlay.anchorView(for: anchorID)
     }
 
     func placeNativeQuickInputs(_ data: [UInt8]) {
@@ -518,8 +526,6 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     // The keyboard.
 
     override var canBecomeFirstResponder: Bool { true }
-    private let hiddenInputView = UIView(frame: .zero)
-    override var inputView: UIView? { editing ? nil : hiddenInputView }
 
     /// No keyboard while nothing is edited: the view is the first responder
     /// then only to show the edit menu of selected text (showMenu), which
@@ -659,8 +665,49 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         get { Range(pos(selStart), pos(selEnd)) }
         set {
             guard let r = newValue as? Range, r.lo.i != selStart || r.hi.i != selEnd else { return }
+            if floatingCursorActive && r.lo.i != r.hi.i {
+                floatingCursorSelecting = true
+            }
+            hideEditMenu()
             edit(Event.textSelect(id: id, start: r.lo.i, end: r.hi.i))
+            requestFrame()
         }
+    }
+
+    // Spacebar trackpad floating cursor (iOS keyboard cursor drag).
+    private var floatingCursorActive = false
+    private var floatingCursorSelecting = false
+    private var floatingCursorOrigin = CGPoint.zero
+    private var floatingCursorStart = CGPoint.zero
+
+    func beginFloatingCursor(at point: CGPoint) {
+        guard editing else { return }
+        hideEditMenu()
+        let cur = rect(selEnd, selEnd)
+        floatingCursorActive = true
+        floatingCursorSelecting = selStart != selEnd
+        floatingCursorOrigin = point
+        floatingCursorStart = CGPoint(x: cur.midX, y: cur.midY)
+    }
+
+    func updateFloatingCursor(at point: CGPoint) {
+        guard editing, floatingCursorActive, !floatingCursorSelecting else { return }
+        let target = CGPoint(
+            x: floatingCursorStart.x + (point.x - floatingCursorOrigin.x),
+            y: floatingCursorStart.y + (point.y - floatingCursorOrigin.y)
+        )
+        guard let p = closestPosition(to: target) as? Position else { return }
+        if p.i != selStart || p.i != selEnd {
+            edit(Event.textSelect(id: id, start: p.i, end: p.i))
+            requestFrame()
+        }
+    }
+
+    func endFloatingCursor() {
+        guard floatingCursorActive else { return }
+        floatingCursorActive = false
+        floatingCursorSelecting = false
+        requestFrame()
     }
 
     var markedTextRange: UITextRange? { markStart < 0 ? nil : Range(pos(markStart), pos(markEnd)) }
@@ -869,6 +916,8 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     // Share... alongside custom SelectionActions without opening the keyboard.
 
     private var menuActions: [String] = []
+    private var menuTargetRect: CGRect = .zero
+    private var menuVisible = false
     private var selectionProxy: SelectionMenuProxyView?
     private lazy var editMenu: UIEditMenuInteraction = {
         let i = UIEditMenuInteraction(delegate: self)
@@ -923,33 +972,98 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
 
     func hideEditMenu() {
         selectionProxy?.dismissMenu()
-        guard menuShown else { return }
-        menuShown = false
-        editMenu.dismissMenu()
+        if menuShown || menuVisible {
+            menuShown = false
+            menuVisible = false
+            menuActions = []
+            menuTargetRect = .zero
+            editMenu.dismissMenu()
+        }
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        targetRectFor configuration: UIEditMenuConfiguration
+    ) -> CGRect {
+        if menuTargetRect != .zero {
+            return menuTargetRect
+        }
+        return caret
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        willPresentMenuFor configuration: UIEditMenuConfiguration,
+        animator: UIEditMenuInteractionAnimating
+    ) {
+        menuVisible = true
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        willDismissMenuFor configuration: UIEditMenuConfiguration,
+        animator: UIEditMenuInteractionAnimating
+    ) {
+        menuVisible = false
     }
 
     func showMenu(_ c: ShowMenuCall) {
         let pb = UIPasteboard.general
         let hasPaste = pb.hasStrings || pb.hasURLs || Host.hasClipboardImage(pb)
-        menuActions = c.actions.filter { act in
-            act != "paste" || hasPaste
+        var nextActions = c.actions.filter { act in
+            if act == "paste" { return hasPaste }
+            if editing && act == "selectAll" {
+                return length > 0 && !(selStart == 0 && selEnd == length)
+            }
+            return true
         }
-        guard !menuActions.isEmpty else { return }
+        if editing && selStart == selEnd && length > 0 && !nextActions.contains("select") {
+            nextActions.insert("select", at: 0)
+        }
+        guard !nextActions.isEmpty else {
+            hideMenu()
+            return
+        }
         let pt = CGPoint(x: c.x, y: c.y)
         if !editing && !c.text.isEmpty {
-            if menuShown {
+            if menuShown || menuVisible {
                 menuShown = false
+                menuVisible = false
                 editMenu.dismissMenu()
             }
-            let allowed = Set(menuActions.filter { !$0.hasPrefix("custom:") })
-            let custom = parseCustomMenuActions(menuActions)
+            menuActions = nextActions
+            let allowed = Set(nextActions.filter { !$0.hasPrefix("custom:") })
+            let custom = parseCustomMenuActions(nextActions)
             ensureSelectionProxy().present(text: c.text, in: bounds, at: pt, allowed: allowed, custom: custom)
             return
         }
         selectionProxy?.dismissMenu()
+        // Never resurrect the keyboard or edit menu if editing has already ended
+        // (e.g. focus moved to a modal image lightbox while a menu call was in flight).
+        guard editing else {
+            hideMenu()
+            return
+        }
         menuShown = true
         if !isFirstResponder { becomeFirstResponder() }
-        let cfg = UIEditMenuConfiguration(identifier: nil, sourcePoint: pt)
+        let lineH = max(caret.height, 20)
+        let topClearance: CGFloat = selStart != selEnd ? 8 : 2
+        let target = CGRect(
+            x: max(8, min(bounds.width - 10, pt.x - 1)),
+            y: max(0, pt.y - topClearance),
+            width: 2,
+            height: lineH + topClearance
+        )
+        // Flicker-free re-anchoring across multi-tap transitions (e.g. double -> triple tap):
+        // smoothly animate menu position in place when the action set is unchanged.
+        if menuVisible && nextActions == menuActions {
+            menuTargetRect = target
+            editMenu.updateVisibleMenuPosition(animated: true)
+            return
+        }
+        menuActions = nextActions
+        menuTargetRect = target
+        let cfg = UIEditMenuConfiguration(identifier: nil, sourcePoint: CGPoint(x: target.midX, y: target.minY))
         cfg.preferredArrowDirection = .down
         editMenu.presentEditMenu(with: cfg)
     }
@@ -958,26 +1072,82 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         switch action {
-        case #selector(UIResponderStandardEditActions.cut(_:)): return menuActions.contains("cut")
-        case #selector(UIResponderStandardEditActions.copy(_:)): return menuActions.contains("copy")
+        case #selector(UIResponderStandardEditActions.cut(_:)):
+            guard editing, selStart != selEnd else { return false }
+            return menuVisible ? menuActions.contains("cut") : true
+        case #selector(UIResponderStandardEditActions.copy(_:)):
+            guard selStart != selEnd else { return false }
+            return menuVisible ? menuActions.contains("copy") : true
         case #selector(UIResponderStandardEditActions.paste(_:)):
             guard editing else { return false }
             let pb = UIPasteboard.general
             return pb.hasStrings || pb.hasURLs || Host.hasClipboardImage(pb) || menuActions.contains("paste")
-        case #selector(UIResponderStandardEditActions.selectAll(_:)): return menuActions.contains("selectAll")
-        default: return false
+        case #selector(UIResponderStandardEditActions.select(_:)):
+            guard editing, selStart == selEnd, length > 0 else { return false }
+            return menuVisible ? menuActions.contains("select") : true
+        case #selector(UIResponderStandardEditActions.selectAll(_:)):
+            guard editing, length > 0, !(selStart == 0 && selEnd == length) else { return false }
+            return menuVisible ? menuActions.contains("selectAll") : true
+        default:
+            return false
         }
     }
+
+    override func select(_ sender: Any?) { edit(Event.textCommand(id: id, command: "selectWord")) }
 
     override func cut(_ sender: Any?) { edit(Event.textCommand(id: id, command: "cut")) }
     override func copy(_ sender: Any?) { edit(Event.textCommand(id: id, command: "copy")) }
     override func paste(_ sender: Any?) {
         // Snapshot UIPasteboard synchronously inside UIKit's system-authorized paste(_:) callback
-        // so iOS 16+ grants silent clipboard access (no "Allow Paste" prompt) for both text and images,
-        // then route through textCommand("paste") so TextInput/TextArea OnPaste handlers always run.
-        Host.shared.withPasteSnapshot {
-            edit(Event.textCommand(id: id, command: "paste"))
+        // so iOS 16+ grants silent clipboard access (no "Allow Paste" prompt), while offloading
+        // heavy image decode/transcode off the main thread before routing textCommand("paste").
+        Host.shared.capturePasteSnapshotAsync { [weak self] in
+            guard let self, self.editing else { return }
+            self.edit(Event.textCommand(id: self.id, command: "paste"))
         }
+    }
+
+    override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
+        guard editing else { return false }
+        return itemProviders.contains { provider in
+            Host.hasImageProvider(provider)
+                || provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
+                || provider.canLoadObject(ofClass: NSString.self)
+        }
+    }
+
+    override func paste(itemProviders: [NSItemProvider]) {
+        guard editing else { return }
+        if itemProviders.contains(where: Host.hasImageProvider) {
+            Host.loadFirstImagePNG(from: itemProviders) { [weak self] data in
+                guard let self, self.editing else { return }
+                if let data, !data.isEmpty {
+                    Host.shared.withPasteSnapshot(text: "", png: Array(data)) {
+                        self.edit(Event.textCommand(id: self.id, command: "paste"))
+                    }
+                    return
+                }
+                self.paste(nil)
+            }
+            return
+        }
+        if let textProvider = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) {
+            _ = textProvider.loadObject(ofClass: NSString.self) { [weak self] object, _ in
+                let str = (object as? NSString) as String? ?? ""
+                DispatchQueue.main.async {
+                    guard let self, self.editing else { return }
+                    if !str.isEmpty {
+                        Host.shared.withPasteSnapshot(text: str, png: []) {
+                            self.edit(Event.textCommand(id: self.id, command: "paste"))
+                        }
+                    } else {
+                        self.paste(nil)
+                    }
+                }
+            }
+            return
+        }
+        paste(nil)
     }
     override func selectAll(_ sender: Any?) { edit(Event.textCommand(id: id, command: "selectAll")) }
 
@@ -990,7 +1160,9 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         if let l = loupe {
             l.move(to: at, withCaretRect: caret, trackingCaret: true)
         } else {
-            loupe = UITextLoupeSession.begin(at: at, fromSelectionWidgetView: nil, in: self)
+            let l = UITextLoupeSession.begin(at: at, fromSelectionWidgetView: nil, in: self)
+            l?.move(to: at, withCaretRect: caret, trackingCaret: true)
+            loupe = l
         }
     }
 

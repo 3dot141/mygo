@@ -1,6 +1,7 @@
 // The calls Go makes of the host (HostCalls), on the main thread.
 
 import UIKit
+import ImageIO
 import WebKit
 import UserNotifications
 import UniformTypeIdentifiers
@@ -17,6 +18,14 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
     var windows: [Int: HostWindow] = [:]
     /// The windows on screen, the one in front last.
     var pickers: [UIDocumentPickerViewController: Int] = [:]
+    private final class ActionSheetDismissProxy: NSObject, UIPopoverPresentationControllerDelegate {
+        let onDismiss: () -> Void
+        init(onDismiss: @escaping () -> Void) { self.onDismiss = onDismiss }
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            onDismiss()
+        }
+    }
+    private var actionSheetDelegates: [Int: ActionSheetDismissProxy] = [:]
     private struct PasteSnapshot {
         let text: String
         let hasText: Bool
@@ -385,9 +394,51 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         UTType.image.identifier,
     ]
 
+    /// Combined image + plain-text UTTypes declared on SurfaceWindow's UIPasteConfiguration so
+    /// iOS 16+ keyboard predictive paste bar ("拷贝的图片"), UIPasteControl, and item-provider
+    /// paste all deliver copied images alongside normal text paste.
+    static let pasteTypeIdentifiers: [String] = {
+        var seen = Set<String>()
+        var out: [String] = []
+        func add(_ id: String) {
+            if seen.insert(id).inserted { out.append(id) }
+        }
+        add(UTType.image.identifier)
+        for id in imagePasteboardTypes { add(id) }
+        for id in UIImage.readableTypeIdentifiersForItemProvider { add(id) }
+        for id in NSString.readableTypeIdentifiersForItemProvider { add(id) }
+        for t in [UTType.utf8PlainText, .plainText, .text, .url] { add(t.identifier) }
+        return out
+    }()
+
+    static func isImageTypeIdentifier(_ identifier: String) -> Bool {
+        guard let t = UTType(identifier) else { return false }
+        return t.conforms(to: .image)
+    }
+
+    static func preferredImageTypeIdentifier(in identifiers: [String]) -> String? {
+        for preferred in imagePasteboardTypes {
+            if identifiers.contains(preferred) { return preferred }
+        }
+        return identifiers.first(where: isImageTypeIdentifier)
+    }
+
+    static func hasImageProvider(_ provider: NSItemProvider) -> Bool {
+        provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+            || provider.registeredTypeIdentifiers.contains(where: isImageTypeIdentifier)
+            || provider.canLoadObject(ofClass: UIImage.self)
+    }
+
     static func hasClipboardImage(_ pb: UIPasteboard = .general) -> Bool {
         if pb.hasImages { return true }
-        return pb.contains(pasteboardTypes: imagePasteboardTypes)
+        if pb.contains(pasteboardTypes: imagePasteboardTypes) { return true }
+        return pb.types.contains(where: isImageTypeIdentifier)
+    }
+
+    enum RawClipboardImage {
+        case data(Data, String)
+        case uiImage(UIImage)
+        case fileURL(URL)
     }
 
     private static func isValidPNG(_ data: Data) -> Bool {
@@ -407,44 +458,187 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         return normalized.pngData()
     }
 
-    static func readClipboardImagePNG(_ pb: UIPasteboard = .general) -> Data? {
-        if let rawPNG = pb.data(forPasteboardType: UTType.png.identifier), isValidPNG(rawPNG) {
-            return rawPNG
+    private static func decodeToPNG(_ data: Data, typeIdentifier: String) -> Data? {
+        guard !data.isEmpty else { return nil }
+        if typeIdentifier == UTType.png.identifier && isValidPNG(data) {
+            return data
         }
-        if pb.hasImages, let img = pb.image, let png = pngDataNormalized(img), !png.isEmpty {
+        if isValidPNG(data) {
+            return data
+        }
+        // Fast hardware-assisted ImageIO decode + PNG encode (avoids UIGraphicsImageRenderer main-thread stalls).
+        if let src = CGImageSourceCreateWithData(data as CFData, nil),
+           let cgImg = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+            let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+            let orient = props?[kCGImagePropertyOrientation] as? UInt32 ?? 1
+            if orient == 1 {
+                let out = NSMutableData()
+                if let dst = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) {
+                    CGImageDestinationAddImage(dst, cgImg, nil)
+                    if CGImageDestinationFinalize(dst), out.length > 0 {
+                        return out as Data
+                    }
+                }
+            }
+        }
+        if let img = UIImage(data: data), let png = pngDataNormalized(img), !png.isEmpty {
             return png
         }
-        if let img = pb.images?.first, let png = pngDataNormalized(img), !png.isEmpty {
-            return png
+        return nil
+    }
+
+    /// Captures the raw clipboard image payload synchronously inside UIKit's authorized paste(_:)
+    /// callback without decoding or PNG-transcoding on the main thread.
+    static func captureRawClipboardImage(_ pb: UIPasteboard = .general) -> RawClipboardImage? {
+        let count = pb.numberOfItems
+        if count > 0, let itemTypes = pb.types(forItemSet: IndexSet(integersIn: 0..<count)) {
+            for (index, types) in itemTypes.enumerated() {
+                guard let imageType = preferredImageTypeIdentifier(in: types) else { continue }
+                let set = IndexSet(integer: index)
+                if let data = pb.data(forPasteboardType: imageType, inItemSet: set)?.first, !data.isEmpty {
+                    return .data(data, imageType)
+                }
+                if let val = pb.values(forPasteboardType: imageType, inItemSet: set)?.first {
+                    if let img = val as? UIImage {
+                        return .uiImage(img)
+                    }
+                    if let data = val as? Data, !data.isEmpty {
+                        return .data(data, imageType)
+                    }
+                }
+            }
+        }
+        if let rawPNG = pb.data(forPasteboardType: UTType.png.identifier), !rawPNG.isEmpty {
+            return .data(rawPNG, UTType.png.identifier)
+        }
+        if pb.hasImages, let img = pb.image {
+            return .uiImage(img)
+        }
+        if let img = pb.images?.first {
+            return .uiImage(img)
         }
         for t in imagePasteboardTypes {
             if let data = pb.data(forPasteboardType: t), !data.isEmpty {
-                if t == UTType.png.identifier && isValidPNG(data) { return data }
-                if let img = UIImage(data: data), let png = pngDataNormalized(img), !png.isEmpty {
-                    return png
-                }
+                return .data(data, t)
             }
         }
         for item in pb.items {
             for (k, v) in item {
-                if let img = v as? UIImage, let png = pngDataNormalized(img), !png.isEmpty {
-                    return png
+                if let img = v as? UIImage {
+                    return .uiImage(img)
                 }
-                let isImageType = UTType(k)?.conforms(to: .image) == true
-                if isImageType, let data = v as? Data, !data.isEmpty {
-                    if k == UTType.png.identifier && isValidPNG(data) { return data }
-                    if let img = UIImage(data: data), let png = pngDataNormalized(img), !png.isEmpty {
-                        return png
-                    }
+                if isImageTypeIdentifier(k), let data = v as? Data, !data.isEmpty {
+                    return .data(data, k)
                 }
-                if let u = v as? URL, u.isFileURL,
-                   let data = try? Data(contentsOf: u), !data.isEmpty,
-                   let img = UIImage(data: data), let png = pngDataNormalized(img), !png.isEmpty {
-                    return png
+                if let u = v as? URL, u.isFileURL {
+                    return .fileURL(u)
                 }
             }
         }
         return nil
+    }
+
+    static func transcodeRawClipboardImageToPNG(_ raw: RawClipboardImage) -> Data? {
+        switch raw {
+        case .data(let data, let typeId):
+            return decodeToPNG(data, typeIdentifier: typeId)
+        case .uiImage(let img):
+            return pngDataNormalized(img)
+        case .fileURL(let u):
+            guard let data = try? Data(contentsOf: u) else { return nil }
+            return decodeToPNG(data, typeIdentifier: UTType.image.identifier)
+        }
+    }
+
+    /// Loads the first image payload from NSItemProviders (iOS keyboard bar / paste(itemProviders:))
+    /// as normalized PNG bytes, preferring raw data representations before UIImage fallback.
+    static func loadFirstImagePNG(from providers: [NSItemProvider], completion: @escaping (Data?) -> Void) {
+        let imageProviders = providers.filter(hasImageProvider)
+        func tryAt(_ idx: Int) {
+            guard idx < imageProviders.count else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            let provider = imageProviders[idx]
+            let fallbackUIImage = {
+                guard provider.canLoadObject(ofClass: UIImage.self) else {
+                    tryAt(idx + 1)
+                    return
+                }
+                _ = provider.loadObject(ofClass: UIImage.self) { object, _ in
+                    let png = (object as? UIImage).flatMap { pngDataNormalized($0) }
+                    if let png, !png.isEmpty {
+                        DispatchQueue.main.async { completion(png) }
+                    } else {
+                        tryAt(idx + 1)
+                    }
+                }
+            }
+            if let typeId = preferredImageTypeIdentifier(in: provider.registeredTypeIdentifiers)
+                ?? (provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) ? UTType.image.identifier : nil) {
+                _ = provider.loadDataRepresentation(forTypeIdentifier: typeId) { data, _ in
+                    if let data, let png = decodeToPNG(data, typeIdentifier: typeId) {
+                        DispatchQueue.main.async { completion(png) }
+                    } else {
+                        fallbackUIImage()
+                    }
+                }
+            } else {
+                fallbackUIImage()
+            }
+        }
+        tryAt(0)
+    }
+
+    static func readClipboardImagePNG(_ pb: UIPasteboard = .general) -> Data? {
+        guard let raw = captureRawClipboardImage(pb) else { return nil }
+        return transcodeRawClipboardImageToPNG(raw)
+    }
+
+    func withPasteSnapshot(text: String, png: [UInt8], _ body: () -> Void) {
+        let prev = pasteSnapshot
+        pasteSnapshot = PasteSnapshot(text: text, hasText: !text.isEmpty, png: png)
+        defer { pasteSnapshot = prev }
+        body()
+    }
+
+    /// Captures UIPasteboard synchronously inside UIKit's system-authorized paste(_:) callback
+    /// (preserving iOS 16+ silent paste without triggering "Allow Paste"), then offloads any
+    /// image transcoding or large-buffer copy to a background queue so the UI thread never stalls.
+    func capturePasteSnapshotAsync(_ deliver: @escaping () -> Void) {
+        let pb = UIPasteboard.general
+        var text = ""
+        if pb.hasStrings, let s = pb.string, !s.isEmpty {
+            text = s
+        } else if pb.hasURLs, let u = pb.url?.absoluteString, !u.isEmpty {
+            text = u
+        }
+        let rawImage: RawClipboardImage? = Self.hasClipboardImage(pb) ? Self.captureRawClipboardImage(pb) : nil
+        guard let rawImage else {
+            withPasteSnapshot(text: text, png: [], deliver)
+            return
+        }
+        // Small already-encoded PNGs (< 1 MiB) deliver inline with zero extra hop.
+        if case .data(let d, let typeId) = rawImage,
+           typeId == UTType.png.identifier,
+           d.count <= 1_048_576,
+           Self.isValidPNG(d) {
+            withPasteSnapshot(text: text, png: Array(d), deliver)
+            return
+        }
+        // Heavy decode/transcode/copy runs off the main thread so editMenu dismiss & typing stay 120fps.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let pngBytes: [UInt8]
+            if let png = Self.transcodeRawClipboardImageToPNG(rawImage), !png.isEmpty {
+                pngBytes = Array(png)
+            } else {
+                pngBytes = []
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.withPasteSnapshot(text: text, png: pngBytes, deliver)
+            }
+        }
     }
 
     func withPasteSnapshot(_ body: () -> Void) {
@@ -459,10 +653,7 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         if Self.hasClipboardImage(pb), let data = Self.readClipboardImagePNG(pb) {
             png = Array(data)
         }
-        let prev = pasteSnapshot
-        pasteSnapshot = PasteSnapshot(text: text, hasText: !text.isEmpty, png: png)
-        defer { pasteSnapshot = prev }
-        body()
+        withPasteSnapshot(text: text, png: png, body)
     }
 
     func clipboardText() -> ClipboardTextReply {
@@ -983,6 +1174,61 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         present(sheet)
     }
 
+    /// Native action sheet / confirmation dialog using UIAlertController (.actionSheet).
+    /// When anchored to a NativeMenu button (sourceItem) or explicit source rect, iOS 26+
+    /// presents it as a Liquid Glass popover morphing directly from the trigger button.
+    func showActionSheet(_ c: ShowActionSheetCall) {
+        let title = c.title.isEmpty ? nil : c.title
+        let message = c.message.isEmpty ? nil : c.message
+        let sheet = UIAlertController(title: title, message: message, preferredStyle: .actionSheet)
+        sheet.overrideUserInterfaceStyle = appearanceStyle
+        var answered = false
+        let req = c.req
+        let answer: (Int) -> Void = { [weak self] index in
+            guard !answered else { return }
+            answered = true
+            self?.actionSheetDelegates.removeValue(forKey: req)
+            Go.send(Event.actionSheetPicked(req: req, index: index))
+        }
+        for (i, label) in c.labels.enumerated() {
+            let isDestructive = i < c.destructive.count && c.destructive[i]
+            let isDisabled = i < c.disabled.count && c.disabled[i]
+            let style: UIAlertAction.Style = isDestructive ? .destructive : .default
+            let act = UIAlertAction(title: label, style: style) { _ in
+                answer(i)
+            }
+            act.isEnabled = !isDisabled
+            sheet.addAction(act)
+        }
+        let cancelTitle = c.cancel.isEmpty ? NSLocalizedString("Cancel", comment: "") : c.cancel
+        sheet.addAction(UIAlertAction(title: cancelTitle, style: .cancel) { _ in
+            answer(-1)
+        })
+        if let pop = sheet.popoverPresentationController {
+            let surf = surface(c.id)
+            if c.anchorID != 0, let btn = surf?.nativeMenuAnchorView(c.anchorID),
+               btn.window != nil, !btn.isHidden, !(btn.superview?.isHidden ?? false) {
+                if #available(iOS 16.0, *) {
+                    pop.sourceItem = btn
+                } else {
+                    pop.sourceView = btn
+                    pop.sourceRect = btn.bounds
+                }
+            } else if c.anchorW > 0, c.anchorH > 0, let sv = surf, sv.window != nil {
+                pop.sourceView = sv
+                pop.sourceRect = CGRect(x: c.anchorX, y: c.anchorY, width: c.anchorW, height: c.anchorH)
+            } else if UIDevice.current.userInterfaceIdiom == .pad {
+                pop.sourceView = root.view
+                pop.sourceRect = CGRect(x: root.view.bounds.midX, y: root.view.bounds.midY, width: 0, height: 0)
+                pop.permittedArrowDirections = []
+            }
+            let proxy = ActionSheetDismissProxy { answer(-1) }
+            actionSheetDelegates[req] = proxy
+            pop.delegate = proxy
+        }
+        present(sheet)
+    }
+
     func setBarItems(_ c: SetBarItemsCall) {
         guard let w = windows[c.id] else { return }
         var items: [UIBarButtonItem] = []
@@ -1019,13 +1265,24 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
 
     func haptic(_ c: HapticCall) {
         switch c.kind {
-        case "selection": selectionHaptic.selectionChanged()
-        case "light": lightHaptic.impactOccurred()
-        case "heavy": heavyHaptic.impactOccurred()
-        case "success": notificationHaptic.notificationOccurred(.success)
-        case "warning": notificationHaptic.notificationOccurred(.warning)
-        case "error": notificationHaptic.notificationOccurred(.error)
-        default: mediumHaptic.impactOccurred()
+        case "selection":
+            selectionHaptic.selectionChanged()
+            selectionHaptic.prepare()
+        case "light":
+            lightHaptic.impactOccurred()
+            lightHaptic.prepare()
+        case "heavy":
+            heavyHaptic.impactOccurred()
+            heavyHaptic.prepare()
+        case "success":
+            notificationHaptic.notificationOccurred(.success)
+        case "warning":
+            notificationHaptic.notificationOccurred(.warning)
+        case "error":
+            notificationHaptic.notificationOccurred(.error)
+        default:
+            mediumHaptic.impactOccurred()
+            mediumHaptic.prepare()
         }
     }
 

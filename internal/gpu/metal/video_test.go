@@ -198,3 +198,72 @@ func TestVideoTextureRetirement(t *testing.T) {
 		t.Fatal("video did not resume after trimming")
 	}
 }
+
+// TestDrawsHDRP010PQVideo verifies that Metal samples 10-bit P010 (x420) PQ
+// BT.2020 video with MaxCLL=100 nits (iOS HDR screen recording) to full SDR
+// white without the 203-nit dimming bug, matching the CPU Surface.RGBA math.
+func TestDrawsHDRP010PQVideo(t *testing.T) {
+	r, err := newRenderer()
+	if err != nil {
+		unavailable(t, err)
+	}
+	defer r.Release()
+
+	const w, h = 16, 16
+	yPix := make([]byte, w*h*2)
+	uvPix := make([]byte, (w/2)*(h/2)*4)
+	// Y10 = 504 (~94.4 nits in PQ), neutral Cb10=Cr10=512 (iPhone screen recording #f5f5f5).
+	y16 := uint16(504 << 6)
+	c16 := uint16(512 << 6)
+	for i := 0; i < len(yPix); i += 2 {
+		yPix[i], yPix[i+1] = byte(y16), byte(y16>>8)
+	}
+	for i := 0; i < len(uvPix); i += 2 {
+		uvPix[i], uvPix[i+1] = byte(c16), byte(c16>>8)
+	}
+	img := scene.NewImageRGBA(w, h, nil)
+	img.Surface = &scene.Surface{
+		Format:    scene.SurfaceP010,
+		Matrix:    scene.BT2020,
+		Primaries: scene.PrimariesBT2020,
+		Transfer:  scene.TransferPQ,
+		MaxCLL:    100,
+		Planes: [2]scene.Plane{
+			{Pix: yPix, Stride: w * 2},
+			{Pix: uvPix, Stride: (w / 2) * 4},
+		},
+	}
+	s := &scene.Scene{
+		Width:  w,
+		Height: h,
+		Images: []*scene.Image{img},
+		Ops: []scene.Op{{
+			Kind:     scene.OpImage,
+			Rect:     scene.Rect{W: w, H: h},
+			Src:      scene.Rect{W: w, H: h},
+			ImageIdx: 1,
+		}},
+	}
+	if !s.HasWideSurface() || !s.HasHDRSurface() {
+		t.Fatalf("expected HasWideSurface and HasHDRSurface true for PQ P010 scene")
+	}
+	pix, err := r.renderOffscreen(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := 4 * ((h/2)*w + w/2)
+	R, G, B := pix[off], pix[off+1], pix[off+2]
+	if R < 242 || G < 242 || B < 242 {
+		t.Fatalf("expected Metal P010 PQ 100-nit white >=242, got (%d,%d,%d)", R, G, B)
+	}
+	cpu := img.Surface.RGBA(nil, w, h)
+	diff := func(a, b byte) int {
+		if a > b {
+			return int(a - b)
+		}
+		return int(b - a)
+	}
+	if diff(R, cpu[off]) > 2 || diff(G, cpu[off+1]) > 2 || diff(B, cpu[off+2]) > 2 {
+		t.Fatalf("Metal (%d,%d,%d) diverged from CPU Surface.RGBA (%d,%d,%d)", R, G, B, cpu[off], cpu[off+1], cpu[off+2])
+	}
+}

@@ -674,7 +674,7 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 		} else {
 			content()
 		}
-		if slideOnly && hasLayerBlocker(ls) {
+		if slideOnly && hasSlideLayerBlocker(ls, e.theme.Resolve(look.Background).A == 255) {
 			st.apart = true
 			p.flatten(id, st)
 			// What is inside painted into the layer just now, whose scene
@@ -713,6 +713,36 @@ func hasLayerBlocker(s *scene.Scene) bool {
 	for i := range s.Ops {
 		if blocksLayer(s, &s.Ops[i]) {
 			return true
+		}
+	}
+	return false
+}
+
+// hasSlideLayerBlocker reports whether s holds what cannot be baked into a
+// page slide layer. A hole (e.g. a web view underlay) always blocks; backdrop
+// effects (blur/glass) only block when the page itself lacks an opaque
+// background, because an opaque full-screen page supplies the backdrop for its
+// own materials inside the offscreen canvas.
+func hasSlideLayerBlocker(s *scene.Scene, opaqueBg bool) bool {
+	if !opaqueBg {
+		return hasLayerBlocker(s)
+	}
+	for i := range s.Ops {
+		if s.Ops[i].Kind == scene.OpHole {
+			return true
+		}
+	}
+	return false
+}
+
+// inSlideLayer reports whether id or any of its ancestors currently holds an
+// active router slide layer.
+func (e *engine) inSlideLayer(id nodeID) bool {
+	for cur := id; cur != 0; cur = e.n(cur).parent {
+		if x := e.ext[cur]; x != nil {
+			if st, ok := x.more.fx.(*effectState); ok && st.slide {
+				return true
+			}
 		}
 	}
 	return false

@@ -306,3 +306,25 @@ func TestCodeEditorDeletedWedgeAtEnd(t *testing.T) {
 		t.Errorf("wrapped last line: wedge in rows %d to %d, want at bottom y %v", top, bottom, g.below)
 	}
 }
+
+func TestDiffCompactGutterNarrowerThanDefault(t *testing.T) {
+	oldSrc := "line1\nold line\nline3\n"
+	newSrc := "line1\nnew line\nline3\n"
+
+	std := &DiffState{Old: NewBuffer(oldSrc), New: NewBuffer(newSrc), Layout: DiffUnified, Wrap: true}
+	compact := &DiffState{Old: NewBuffer(oldSrc), New: NewBuffer(newSrc), Layout: DiffUnified, Wrap: true, CompactGutter: true}
+
+	tStd := newTester(func() { DiffView(std).Style(fillStyle) }, 390, 400)
+	tStd.Frame()
+	tCmp := newTester(func() { DiffView(compact).Style(fillStyle) }, 390, 400)
+	tCmp.Frame()
+
+	stdW := std.eds[DiffNew].gutterW
+	cmpW := compact.eds[DiffNew].gutterW
+	if cmpW <= 0 || cmpW >= stdW {
+		t.Fatalf("expected CompactGutter width < standard width, got compact=%v standard=%v", cmpW, stdW)
+	}
+	if compact.eds[DiffNew].textX >= std.eds[DiffNew].textX {
+		t.Fatalf("expected CompactGutter textX < standard textX, got compact=%v standard=%v", compact.eds[DiffNew].textX, std.eds[DiffNew].textX)
+	}
+}

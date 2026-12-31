@@ -128,6 +128,9 @@ type motionEngine interface {
 	restyled(e *engine, id nodeID, a, b *cstyle)
 	// tick moves the tracks to now, before a frame lays out and paints.
 	tick(e *engine, now time.Time)
+	// shiftLatched shifts tracks whose first latched frame overran its
+	// frame budget so Frame 2 starts from when Frame 1 actually finished.
+	shiftLatched(e *engine, overrun time.Duration)
 	// theme animates the colors of the theme old to the window's.
 	theme(e *engine, old *Theme)
 	// glide moves id, which the layout moved by (-dx, -dy), from where it
@@ -158,6 +161,7 @@ type motionCode struct{}
 
 func (motionCode) restyled(e *engine, id nodeID, a, b *cstyle) { e.transition(id, a, b) }
 func (motionCode) tick(e *engine, now time.Time)               { e.tick(now) }
+func (motionCode) shiftLatched(e *engine, d time.Duration)     { e.shiftLatched(d) }
 func (motionCode) theme(e *engine, old *Theme)                 { e.themeTransition(old) }
 func (motionCode) glide(e *engine, id nodeID, dx, dy float32)  { e.glide(id, dx, dy) }
 func (motionCode) slide(e *engine, id nodeID, dx, dy float32, a Animation) {
@@ -1061,6 +1065,9 @@ func (e *engine) tick(now time.Time) {
 				shown = false
 			}
 			t.advance(now)
+			if t.justLatched {
+				e.latchedFrame = true
+			}
 			if (prop == propPosition || prop == propSize) && ms != nil && ms.landing() && t.near(0.25) {
 				// Flown, it arrives with its look, its box within a hair
 				// of its own: the rest of a spring settling would move it
@@ -1157,6 +1164,36 @@ func (e *engine) tick(now time.Time) {
 	// After the tracks moved: what they tell may move others.
 	for _, g := range glides {
 		g.d.tell(e, g.rest)
+	}
+}
+
+// shiftLatched clears justLatched on moving tracks and, when overrun > 0,
+// shifts their time anchors forward so a heavy first frame's layout, paint,
+// or GPU upload does not eat into Frame 2's progression.
+func (e *engine) shiftLatched(overrun time.Duration) {
+	for _, r := range e.moving {
+		n := e.n(r.id)
+		if n.gen != r.gen || n.flags&(flagRemoved|flagMoving) != flagMoving {
+			continue
+		}
+		m := e.ext[r.id].more.motion
+		if m == nil {
+			continue
+		}
+		for _, t := range m.tracks {
+			if t != nil && t.justLatched {
+				t.justLatched = false
+				t.shiftTime(overrun)
+			}
+		}
+		if ms, _ := m.match.(*matchState); ms != nil {
+			for _, k := range [2]*track{ms.k, leadK(ms)} {
+				if k != nil && k.justLatched {
+					k.justLatched = false
+					k.shiftTime(overrun)
+				}
+			}
+		}
 	}
 }
 

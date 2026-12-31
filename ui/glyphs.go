@@ -152,7 +152,7 @@ func (p *Painter) glyphMasks(glyphs []Glyph, x, y float32, c style.Color, dx, dy
 	// Its baseline settles with that of the glyphs (glyphSpace.settle).
 	gs.settle(sys, y*s+gs.dy)
 	// The glyphs masked are those of the text's color, as for elements.
-	shade := text.ShadeOf(c.R, c.G, c.B)
+	shade := p.textShade(c)
 	gc := sceneColor(mc.Alpha(p.opacity))
 	left, right := (p.clip.X-reach)*s, (p.clip.X+p.clip.W+reach)*s
 	start := int32(len(p.s.Glyphs))
@@ -209,7 +209,7 @@ func (p *Painter) Glyphs(glyphs []Glyph, x, y float32, c style.Color) {
 		}
 	}
 	s := gs.scale
-	shade := text.ShadeOf(c.R, c.G, c.B)
+	shade := p.textShade(c)
 	gc := sceneColor(c.Alpha(p.opacity))
 	gs.settle(sys, y*s+gs.dy)
 	baseline := sys.Baseline(y*s + gs.dy)

@@ -49,8 +49,10 @@ type surface struct {
 	// pinchAngle is the line between two fingers, once pinchTurning.
 	pinchAngle   float64
 	pinchTurning bool
-	// lastTap is where and when the last tap ended, for double taps.
+	// lastTap is where and when the last tap ended, for double/triple taps.
 	lastTapX, lastTapY, lastTapTime float64
+	tapDownX, tapDownY              float64
+	tapMoved                        bool
 	taps                            int
 
 	text     platform.TextInputState
@@ -68,6 +70,7 @@ type surface struct {
 }
 
 var nativeMenusSupported = runtime.GOOS == "ios"
+var nativeActionSheetsSupported = runtime.GOOS == "ios"
 
 // renewsOnResize tells that the content makes its GPU renderer's surface
 // anew on the native surface as its size changes, on Android, as
@@ -230,6 +233,13 @@ func (s *surface) SetFrameRate(fps float64) {
 }
 
 var _ platform.FrameRateSurface = (*surface)(nil)
+
+// WideGamut reports whether the display supports wide-gamut (Display P3 /
+// Extended sRGB) rendering. Modern iOS devices (iOS 17+) all ship with P3
+// displays and float16 CAMetalLayer support.
+func (s *surface) WideGamut() bool { return runtime.GOOS == "ios" }
+
+var _ platform.WideGamutSurface = (*surface)(nil)
 
 // PresentPixels has nothing to show frames drawn in memory on: phones
 // draw with their GPUs.
@@ -463,6 +473,45 @@ func (s *surface) PlaceNativeMenus(places []platform.NativeMenuPlacement) {
 	s.w.b.call(&wire.PlaceNativeMenus{ID: s.w.id, Menus: w.Buf}, nil)
 }
 
+// NativeActionSheetSupported reports whether the mobile host renders native
+// system action sheets (iOS UIAlertController .actionSheet).
+func (s *surface) NativeActionSheetSupported() bool { return nativeActionSheetsSupported }
+
+// ShowNativeActionSheet presents a native action sheet / confirmation dialog on
+// the mobile host and invokes cb on the main thread with the chosen index (-1 on cancel).
+func (s *surface) ShowNativeActionSheet(spec platform.NativeActionSheetSpec, cb func(index int)) {
+	labels := make([]string, len(spec.Actions))
+	destructive := make([]bool, len(spec.Actions))
+	disabled := make([]bool, len(spec.Actions))
+	for i, a := range spec.Actions {
+		labels[i] = a.Label
+		destructive[i] = a.Destructive
+		disabled[i] = a.Disabled
+	}
+	req := s.w.b.request(func(r wire.Reader) {
+		var e wire.ActionSheetPickedEvent
+		e.Decode(&r)
+		if cb != nil {
+			cb(e.Index)
+		}
+	})
+	s.w.b.call(&wire.ShowActionSheet{
+		ID:          s.w.id,
+		Req:         req,
+		Title:       spec.Title,
+		Message:     spec.Message,
+		Cancel:      spec.Cancel,
+		Labels:      labels,
+		Destructive: destructive,
+		Disabled:    disabled,
+		AnchorID:    spec.AnchorID,
+		AnchorX:     spec.Anchor.X,
+		AnchorY:     spec.Anchor.Y,
+		AnchorW:     spec.Anchor.W,
+		AnchorH:     spec.Anchor.H,
+	}, nil)
+}
+
 func (s *surface) NativeQuickInputSupported() bool { return nativeMenusSupported }
 
 func (s *surface) SetNativeQuickInputHandlers(
@@ -541,6 +590,9 @@ func encodeNativeQuickInputs(w *wire.Writer, places []platform.NativeQuickInputP
 		w.String(p.Label)
 		w.String(p.Placeholder)
 		w.Bool(p.ActionOnly)
+		w.Bytes(p.IconPNG)
+		w.Bool(p.IconTemplate)
+		w.Float(float64(p.IconSize))
 	}
 }
 
@@ -629,7 +681,8 @@ func (s *surface) touch(e *wire.TouchEvent) {
 			return
 		}
 		s.primary, s.touching = e.Pointer, true
-		if e.Time-s.lastTapTime < 0.3 && math.Hypot(e.X-s.lastTapX, e.Y-s.lastTapY) < 24 {
+		s.tapDownX, s.tapDownY, s.tapMoved = e.X, e.Y, false
+		if e.Time-s.lastTapTime < 0.35 && math.Hypot(e.X-s.lastTapX, e.Y-s.lastTapY) < 44 {
 			s.taps++
 		} else {
 			s.taps = 1
@@ -652,6 +705,9 @@ func (s *surface) touch(e *wire.TouchEvent) {
 			return
 		}
 		if s.touching && e.Pointer == s.primary {
+			if !s.tapMoved && math.Hypot(e.X-s.tapDownX, e.Y-s.tapDownY) > 12 {
+				s.tapMoved = true
+			}
 			s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: e.X, Y: e.Y, Touch: true, Pointer: platform.PointerTouch, TouchTime: e.Time, Time: e.Time * 1000})
 		}
 	case "up", "cancel":
@@ -671,7 +727,12 @@ func (s *surface) touch(e *wire.TouchEvent) {
 		}
 		s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: e.X, Y: e.Y, Clicks: s.taps, Touch: true, Pointer: platform.PointerTouch, TouchTime: e.Time, Time: e.Time * 1000})
 		s.send(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
-		s.lastTapX, s.lastTapY, s.lastTapTime = e.X, e.Y, e.Time
+		if s.tapMoved {
+			s.lastTapTime = 0
+			s.taps = 0
+		} else {
+			s.lastTapX, s.lastTapY, s.lastTapTime = e.X, e.Y, e.Time
+		}
 	}
 }
 

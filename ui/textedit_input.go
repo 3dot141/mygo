@@ -725,6 +725,19 @@ func (ed *textEdit) Command(name string, run bool) bool {
 			ed.anchor, ed.caret = 0, n
 			ed.moved()
 		}
+	case "selectWord":
+		if n == 0 || a != b {
+			return false
+		}
+		if run {
+			ed.setComposing("")
+			at := min(ed.caret, n-1)
+			wa, wb := ed.unitAt(at, 2)
+			if wb > wa {
+				ed.anchor, ed.caret = wa, wb
+				ed.moved()
+			}
+		}
 	case "undo", "redo":
 		h := ed.hist.undo
 		if name == "redo" {

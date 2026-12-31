@@ -269,12 +269,15 @@ type ActionSheetOptions struct {
 	Title, Message string
 	// Cancel is what its button of going back says, localized "Cancel" by default.
 	Cancel string
+	// Anchor optionally pins a native popover action sheet (iOS 26+) to a rect in DIPs.
+	Anchor ui.Rect
 }
 
 // ActionSheet shows a list of choices coming up from the bottom of the
-// window while open is true: iOS's action sheet on Cupertino, a bottom
-// sheet's list on Material, which scrolls where there are more than it has
-// the room for. Choosing one, or going back, sets open to false.
+// window while open is true: iOS's native UIAlertController (.actionSheet,
+// rendered as an anchored Liquid Glass popover on iOS 26+) when supported,
+// or a drawn Cupertino/Material sheet otherwise. Choosing one, or going back,
+// sets open to false.
 func ActionSheet(open *ui.Signal[bool], o ActionSheetOptions, actions ...Action) {
 	c := ui.Current()
 	cancelLabel := func() string {
@@ -282,6 +285,49 @@ func ActionSheet(open *ui.Signal[bool], o ActionSheetOptions, actions ...Action)
 			return o.Cancel
 		}
 		return l10n.In(c.Locale()).Cancel()
+	}
+	if c != nil && c.NativeActionSheetSupported() {
+		presenting := false
+		present := func() {
+			if presenting {
+				return
+			}
+			presenting = true
+			nativeActions := make([]ui.NativeActionSheetAction, len(actions))
+			for i, a := range actions {
+				nativeActions[i] = ui.NativeActionSheetAction{
+					Label:       a.Label,
+					Destructive: a.Destructive,
+					Disabled:    a.Disabled,
+				}
+			}
+			ok := c.ShowNativeActionSheet(ui.NativeActionSheetSpec{
+				Title:   o.Title,
+				Message: o.Message,
+				Cancel:  cancelLabel(),
+				Actions: nativeActions,
+				Anchor:  o.Anchor,
+			}, func(idx int) {
+				presenting = false
+				open.Set(false)
+				if idx >= 0 && idx < len(actions) && !actions[idx].Disabled && actions[idx].OnTap != nil {
+					actions[idx].OnTap()
+				}
+			})
+			if !ok {
+				presenting = false
+				open.Set(false)
+			}
+		}
+		ui.Watch(open.Get, func(now, prev bool) {
+			if now && !prev {
+				present()
+			}
+		})
+		if open.Peek() {
+			present()
+		}
+		return
 	}
 	if Current() == Cupertino {
 		Sheet(open, SheetOptions{Detents: []float32{0.6}, NoGrabber: true, Background: style.Transparent, Label: o.Title}, func() {

@@ -17,7 +17,11 @@ import (
 // copy, or planes in memory, which are uploaded. CoreVideo is loaded with
 // the first frame of video, so that windows showing none do not map it.
 
-const pixelFormatRG8Unorm = 30
+const (
+	pixelFormatR16Unorm  = 20
+	pixelFormatRG8Unorm  = 30
+	pixelFormatRG16Unorm = 60
+)
 
 var (
 	cvOnce sync.Once
@@ -75,7 +79,8 @@ type videoState struct {
 // NV12, whose chroma chromaTexture returns.
 func (r *Renderer) surfaceTexture(img *scene.Image, s *scene.Surface) id {
 	t := r.images[img.ID()]
-	if t != nil && t.ver == img.Version() && t.w == img.W && t.h == img.H && (t.chroma != 0 || s.Format != scene.SurfaceNV12) {
+	isBiPlanar := s.Format == scene.SurfaceNV12 || s.Format == scene.SurfaceP010
+	if t != nil && t.ver == img.Version() && t.w == img.W && t.h == img.H && (t.chroma != 0 || !isBiPlanar) {
 		t.lastFrame = r.frame
 		return t.tex
 	}
@@ -89,14 +94,18 @@ func (r *Renderer) surfaceTexture(img *scene.Image, s *scene.Surface) id {
 	}
 	// Planes in memory: uploaded into textures of their own.
 	cw, ch := (img.W+1)/2, (img.H+1)/2
+	lumaFmt, chromaFmt := uint(pixelFormatR8Unorm), uint(pixelFormatRG8Unorm)
+	if s.Format == scene.SurfaceP010 {
+		lumaFmt, chromaFmt = pixelFormatR16Unorm, pixelFormatRG16Unorm
+	}
 	if t != nil && (t.cv != [2]uintptr{} || t.chroma == 0 || t.w != img.W || t.h != img.H) {
 		r.dropTexture(t)
 		delete(r.images, img.ID())
 		t = nil
 	}
 	if t == nil {
-		luma := r.newTexture(img.W, img.H, pixelFormatR8Unorm, usageShaderRead, s.Planes[0].Pix, s.Planes[0].Stride)
-		chroma := r.newTexture(cw, ch, pixelFormatRG8Unorm, usageShaderRead, s.Planes[1].Pix, s.Planes[1].Stride)
+		luma := r.newTexture(img.W, img.H, lumaFmt, usageShaderRead, s.Planes[0].Pix, s.Planes[0].Stride)
+		chroma := r.newTexture(cw, ch, chromaFmt, usageShaderRead, s.Planes[1].Pix, s.Planes[1].Stride)
 		if luma == 0 || chroma == 0 {
 			release(&luma)
 			release(&chroma)
@@ -133,10 +142,14 @@ func (r *Renderer) wrapSurface(img *scene.Image, s *scene.Surface) bool {
 		return cvMetalTextureCacheCreateTextureFromImage(0, v.cache, s.Native, 0, format, w, h, plane, &cv[plane]) == 0 && cv[plane] != 0
 	}
 	ok := false
-	if s.Format == scene.SurfaceNV12 {
+	switch s.Format {
+	case scene.SurfaceNV12:
 		ok = wrap(0, pixelFormatR8Unorm, cvPixelBufferGetWidthOfPlane(s.Native, 0), cvPixelBufferGetHeightOfPlane(s.Native, 0)) &&
 			wrap(1, pixelFormatRG8Unorm, cvPixelBufferGetWidthOfPlane(s.Native, 1), cvPixelBufferGetHeightOfPlane(s.Native, 1))
-	} else {
+	case scene.SurfaceP010:
+		ok = wrap(0, pixelFormatR16Unorm, cvPixelBufferGetWidthOfPlane(s.Native, 0), cvPixelBufferGetHeightOfPlane(s.Native, 0)) &&
+			wrap(1, pixelFormatRG16Unorm, cvPixelBufferGetWidthOfPlane(s.Native, 1), cvPixelBufferGetHeightOfPlane(s.Native, 1))
+	default:
 		ok = wrap(0, pixelFormatBGRA8Unorm, cvPixelBufferGetWidth(s.Native), cvPixelBufferGetHeight(s.Native))
 	}
 	if !ok {

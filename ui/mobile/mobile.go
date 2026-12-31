@@ -93,6 +93,10 @@ type drag struct {
 	// bounds returns how far it goes each way from where it rests, past
 	// which it follows less and less far.
 	bounds  func() (lo, hi float32)
+	onStart func()
+	onEnd   func()
+	clamp   func(raw float32) float32
+	onMove  func(pos float32)
 	release func(pos, velocity float32)
 	active  bool
 	start   float32
@@ -156,6 +160,9 @@ func (d *drag) pointer(ev ui.PointerEvent) {
 		d.active = true
 		d.start = v - d.at.Peek()
 		d.from, d.moved = v, false
+		if d.onStart != nil {
+			d.onStart()
+		}
 		d.lo, d.hi = float32(math.Inf(-1)), float32(math.Inf(1))
 		if d.bounds != nil {
 			d.lo, d.hi = d.bounds()
@@ -187,13 +194,24 @@ func (d *drag) pointer(ev ui.PointerEvent) {
 		if abs(delta) > 8 {
 			d.moved = true
 		}
-		d.at.Set(band(v-d.start, d.lo, d.hi))
+		raw := v - d.start
+		pos := band(raw, d.lo, d.hi)
+		if d.clamp != nil {
+			pos = d.clamp(raw)
+		}
+		d.at.Set(pos)
+		if d.onMove != nil {
+			d.onMove(pos)
+		}
 	case ui.PointerRelease, ui.PointerCancel:
 		if !d.active {
 			return
 		}
 		d.active = false
 		if !d.dragging.Peek() {
+			if d.onEnd != nil {
+				d.onEnd()
+			}
 			return
 		}
 		pos := d.at.Peek()
@@ -207,14 +225,22 @@ func (d *drag) pointer(ev ui.PointerEvent) {
 			d.release(pos, vel)
 		}
 		d.at.Set(0)
+		if d.onEnd != nil {
+			d.onEnd()
+		}
 	}
 }
 
 // stop lets go of what the finger holds, where it rests: as the app closes
 // it, whose element goes before the finger lifts and hears no release.
 func (d *drag) stop() {
+	wasActive := d.active || d.dragging.Peek()
+	d.active = false
 	d.dragging.Set(false)
 	d.at.Set(0)
+	if wasActive && d.onEnd != nil {
+		d.onEnd()
+	}
 }
 
 // sample records v at t: by the host's timestamp (PointerEvent.Time) when

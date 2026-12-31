@@ -243,17 +243,45 @@ type NativeMenuSurface interface {
 	SetNativeMenuHandler(fn func(anchorID, itemID int))
 }
 
+// NativeActionSheetAction describes one button in a native confirmation/action sheet.
+type NativeActionSheetAction struct {
+	Label       string
+	Destructive bool
+	Disabled    bool
+}
+
+// NativeActionSheetSpec configures a native action sheet / confirmation dialog.
+type NativeActionSheetSpec struct {
+	Title    string
+	Message  string
+	Cancel   string
+	Actions  []NativeActionSheetAction
+	AnchorID int
+	Anchor   RectF
+}
+
+// NativeActionSheetSurface is a Surface that presents native system action sheets
+// (iOS UIAlertController .actionSheet, which renders as an anchored Liquid Glass
+// popover on iOS 26+ when AnchorID or Anchor is provided).
+type NativeActionSheetSurface interface {
+	NativeActionSheetSupported() bool
+	ShowNativeActionSheet(spec NativeActionSheetSpec, cb func(index int))
+}
+
 // NativeQuickInputPlacement describes one floating native Liquid Glass button
 // that morphs into an expanded native UITextField glass capsule on tap (iOS 26+ UIGlassEffect).
 type NativeQuickInputPlacement struct {
-	AnchorID    int
-	Frame       RectF
-	Clip        RectF
-	Covers      []RectF
-	Symbol      string
-	Label       string
-	Placeholder string
-	ActionOnly  bool
+	AnchorID     int
+	Frame        RectF
+	Clip         RectF
+	Covers       []RectF
+	Symbol       string
+	Label        string
+	Placeholder  string
+	ActionOnly   bool
+	IconPNG      []byte
+	IconTemplate bool
+	IconSize     float32
 }
 
 // NativeQuickInputSurface is a Surface that mounts native Liquid Glass

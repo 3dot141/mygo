@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"slices"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -132,13 +133,15 @@ func (h *windowHost) setNativeMenuHandler(fn func(anchorID, itemID int)) {
 }
 
 type nativeMenus struct {
-	e       *engine
-	elems   []*nativeMenuElem
-	byID    map[int]*nativeMenuElem
-	nextID  int
-	dirty   bool
-	placed  []platform.NativeMenuPlacement
-	handler func(anchorID, itemID int)
+	e                *engine
+	elems            []*nativeMenuElem
+	byID             map[int]*nativeMenuElem
+	nextID           int
+	dirty            bool
+	placed           []platform.NativeMenuPlacement
+	handler          func(anchorID, itemID int)
+	lastPickedAnchor int
+	lastPickedAt     time.Time
 }
 
 type nativeMenuElem struct {
@@ -156,6 +159,8 @@ func (nm *nativeMenus) picked(anchorID, itemID int) {
 	if ne == nil {
 		return
 	}
+	nm.lastPickedAnchor = anchorID
+	nm.lastPickedAt = time.Now()
 	if fn := ne.actions[itemID]; fn != nil {
 		fn()
 	}
@@ -164,6 +169,25 @@ func (nm *nativeMenus) picked(anchorID, itemID int) {
 		nm.e.mark(ne.id, dirtyPaint)
 	}
 	nm.e.wake()
+}
+
+func (nm *nativeMenus) takeRecentAnchor(maxAge time.Duration) int {
+	if nm == nil || nm.lastPickedAnchor == 0 {
+		return 0
+	}
+	id := nm.lastPickedAnchor
+	at := nm.lastPickedAt
+	nm.lastPickedAnchor = 0
+	if time.Since(at) > maxAge {
+		return 0
+	}
+	return id
+}
+
+func (nm *nativeMenus) clearRecentAnchor() {
+	if nm != nil {
+		nm.lastPickedAnchor = 0
+	}
 }
 
 func (nm *nativeMenus) place() {
@@ -185,7 +209,7 @@ func (nm *nativeMenus) place() {
 
 	var list []platform.NativeMenuPlacement
 	for _, ne := range elems {
-		if !e.alive(ne.id, ne.gen) || !e.shown(ne.id) || !e.n(ne.id).painted {
+		if !e.alive(ne.id, ne.gen) || !e.shown(ne.id) || !e.n(ne.id).painted || e.isInert(ne.id) {
 			continue
 		}
 		b := e.absRect(ne.id)
@@ -204,14 +228,16 @@ func (nm *nativeMenus) place() {
 		}
 		b, clip = posed(b), posed(clip)
 
-		nextActionID := 1
-		actions := make(map[int]func())
-		nodes := compileNativeMenuNodes(ne.spec.Build(), &nextActionID, actions)
-		if !sameNativeMenuNodes(nodes, ne.lastNodes) || ne.menuRev == 0 {
-			ne.menuRev++
-			ne.lastNodes = nodes
+		if ne.menuRev == 0 || nm.dirty || !e.inSlideLayer(ne.id) {
+			nextActionID := 1
+			actions := make(map[int]func())
+			nodes := compileNativeMenuNodes(ne.spec.Build(), &nextActionID, actions)
+			if !sameNativeMenuNodes(nodes, ne.lastNodes) || ne.menuRev == 0 {
+				ne.menuRev++
+				ne.lastNodes = nodes
+			}
+			ne.actions = actions
 		}
-		ne.actions = actions
 
 		list = append(list, platform.NativeMenuPlacement{
 			AnchorID:   ne.anchorID,

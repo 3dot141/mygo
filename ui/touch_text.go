@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"time"
 	"unicode/utf8"
 
@@ -21,6 +22,7 @@ import (
 // moved.
 const (
 	handleReach    = 22
+	caretGrabReach = 24
 	caretHandleFor = 4 * time.Second
 )
 
@@ -47,13 +49,24 @@ type touchText struct {
 	held  int
 	scope *selScope
 	alone *textNode
+	// caretArmed says a finger went down near the focused editable caret on
+	// iOS and will grab handleCaret once it drags past touch slop, while
+	// still letting taps toggle the edit menu or multi-tap select.
+	caretArmed bool
+	// caretOffsetY preserves (caretCenterY - downY) on direct caret grab so
+	// multi-line text never jumps a line when dragging starts.
+	caretOffsetY float32
+	// caretDragged records whether handleCaret moved to a new index.
+	caretDragged bool
+	// caretFromHold records that handleCaret started from a long press.
+	caretFromHold bool
 	// menu says the system's edit menu shows, which menuFocus had the
 	// focus as it came: it goes as a finger lands, keys type, or the
 	// focus leaves what it was for, as Android's TextView has it.
 	menu      bool
 	menuFocus nodeID
 	// tap is what had the focus as the finger last went down, with its
-	// generation, selection and whether the edit menu was showing.
+	// generation, selection, click count, and whether the edit menu was showing.
 	tap textTap
 	// keyboardShows counts finger taps on an already-focused editable
 	// text input, asking mobile hosts to show the on-screen keyboard again.
@@ -64,6 +77,7 @@ type textTap struct {
 	focus    nodeID
 	focusGen uint32
 	sel      platform.TextRange
+	clicks   int
 	menu     bool
 }
 
@@ -314,6 +328,11 @@ func (f *fingers) paintTop(p *Painter) {
 	}
 	a, b := s.start, s.end
 	color := f.e.theme.Accent
+	if cc, ok := f.textClient(); ok {
+		if hc := cc.handleColor(); hc.IsSet() {
+			color = hc
+		}
+	}
 	if s.caret {
 		if f.caretHandle() || t.held == handleCaret {
 			drawTeardrop(p, float32(b.X), float32(b.Y+b.H), color, 0)
@@ -370,30 +389,138 @@ func (f *fingers) handleAt(x, y float32) int {
 		return handleNone
 	}
 	a, b := s.start, s.end
-	near := func(px, py float64) bool {
+	dist2 := func(px, py float64) float64 {
 		dx, dy := float64(x)-px, float64(y)-py
-		return dx*dx+dy*dy < handleReach*handleReach
+		return dx*dx + dy*dy
 	}
+	const limit = float64(handleReach * handleReach)
 	if s.caret {
-		if f.caretHandle() && near(b.X, b.Y+b.H+9) {
+		if f.caretHandle() && dist2(b.X, b.Y+b.H+9) < limit {
 			return handleCaret
 		}
 		return handleNone
 	}
-	// The nearer one, as they may touch.
-	if s.endShows && (near(b.X, b.Y+b.H) || near(b.X, b.Y+b.H+9)) {
-		return handleEnd
+	// Compare distance to start handle vs end handle so tightly spaced
+	// short words (e.g. 1-2 CJK characters) grab whichever handle is nearer.
+	startD := math.Inf(1)
+	if s.startShows {
+		startD = min(dist2(a.X, a.Y-4), dist2(a.X, a.Y), dist2(a.X, a.Y+a.H), dist2(a.X, a.Y+a.H+9))
 	}
-	if s.startShows && (near(a.X, a.Y) || near(a.X, a.Y+a.H) || near(a.X, a.Y+a.H+9)) {
+	endD := math.Inf(1)
+	if s.endShows {
+		endD = min(dist2(b.X, b.Y+b.H+4), dist2(b.X, b.Y+b.H), dist2(b.X, b.Y+b.H+9))
+	}
+	if startD >= limit && endD >= limit {
+		return handleNone
+	}
+	if startD < endD {
 		return handleStart
 	}
-	return handleNone
+	return handleEnd
+}
+
+// focusedEditableClient returns the focused editable text input node and its
+// contentClient, or false for unfocused, read-only, or password fields.
+func (f *fingers) focusedEditableClient() (nodeID, contentClient, bool) {
+	e := f.e
+	id := e.focused
+	if id == 0 || e.n(id).flags&flagTextInput == 0 || e.n(id).flags&(flagRemoved|flagDisabled) != 0 {
+		return 0, contentClient{}, false
+	}
+	c, ok := f.textClient()
+	if !ok || c.isReadOnly() {
+		return 0, contentClient{}, false
+	}
+	return id, c, true
+}
+
+// isEditableTextInput reports whether id is an editable (non-read-only,
+// non-password) text input node, even before it takes focus.
+func (f *fingers) isEditableTextInput(id nodeID) bool {
+	e := f.e
+	if id == 0 || e.n(id).flags&flagTextInput == 0 || e.n(id).flags&(flagRemoved|flagDisabled) != 0 {
+		return false
+	}
+	xe := e.ext[id]
+	if xe == nil {
+		return false
+	}
+	switch w := xe.widgetOf().(type) {
+	case *clientEditor:
+		return !w.isReadOnly()
+	case *textEdit:
+		return !w.isReadOnly() && !w.password
+	}
+	return false
+}
+
+// canGrabCaret reports whether a finger landing at (x, y) is near the focused
+// editable input's caret on iOS (overscrollKind != overscrollStretch), along
+// with the clamped vertical offset from finger Y to caret center.
+func (f *fingers) canGrabCaret(x, y float32) (float32, bool) {
+	if overscrollKind == overscrollStretch {
+		return 0, false
+	}
+	id, c, ok := f.focusedEditableClient()
+	if !ok {
+		return 0, false
+	}
+	sel := c.Selection().Range
+	if sel.Start != sel.End {
+		return 0, false
+	}
+	b, _, got := c.BoundsForRange(platform.TextRange{Start: sel.Start, End: sel.Start})
+	if !got {
+		return 0, false
+	}
+	clip := f.e.clipOf(id)
+	r := f.e.posedRect(id, f.e.absRect(id))
+	if b.X < float64(clip.X)-1 || b.X > float64(clip.X+clip.W)+1 ||
+		b.Y+b.H/2 < float64(clip.Y)-1 || b.Y+b.H/2 > float64(clip.Y+clip.H)+1 ||
+		b.Y+b.H < float64(r.Y)-1 || b.Y > float64(r.Y+r.H)+1 {
+		return 0, false
+	}
+	dx := float64(x) - b.X
+	cy := min(max(float64(y), b.Y), b.Y+b.H)
+	dy := float64(y) - cy
+	if dx*dx+dy*dy > float64(caretGrabReach*caretGrabReach) {
+		return 0, false
+	}
+	offY := float32(b.Y+b.H/2) - y
+	offY = min(max(offY, -12), 12)
+	return offY, true
+}
+
+// beginCaretDrag starts free 2D caret dragging with the system magnifier on
+// the focused editable text input.
+func (f *fingers) beginCaretDrag(x, y, offsetY float32, fromHold bool) bool {
+	id, _, ok := f.focusedEditableClient()
+	if !ok {
+		return false
+	}
+	t := &f.tx
+	t.id, t.gen = id, f.e.n(id).gen
+	t.held = handleCaret
+	t.caretArmed = false
+	t.caretOffsetY = offsetY
+	t.caretDragged = !fromHold
+	t.caretFromHold = fromHold
+	f.hideEditMenu()
+	if !fromHold {
+		f.haptic("light")
+	}
+	f.dragHandle(x, y)
+	return true
 }
 
 // holdHandle takes the handle h for the finger that went down on it.
 func (f *fingers) holdHandle(h int) {
 	t := &f.tx
 	t.held = h
+	t.caretArmed = false
+	t.caretOffsetY = 0
+	t.caretDragged = false
+	t.caretFromHold = false
 	f.hideEditMenu()
 	if _, _, _, ok := f.inputHandles(); ok {
 		return
@@ -417,12 +544,34 @@ func (f *fingers) dragHandle(x, y float32) {
 		}
 		return
 	}
-	// The line above the finger, which hides what is under it.
-	i, found := c.IndexForPoint(float64(x), float64(y-12))
+	t := &f.tx
+	// Auto-scroll a scrollable input vertically while dragging a handle near
+	// or past its top/bottom edge.
+	if t.id != 0 {
+		r := f.e.posedRect(t.id, f.e.absRect(t.id))
+		const edgePad = 12
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		if y < r.Y+edgePad {
+			if target, axes := f.panTarget(cx, cy, panY); target != 0 {
+				f.pan(target, axes, cx, cy, 0, -max(4, (r.Y+edgePad-y)*0.35), false)
+			}
+		} else if y > r.Y+r.H-edgePad {
+			if target, axes := f.panTarget(cx, cy, panY); target != 0 {
+				f.pan(target, axes, cx, cy, 0, max(4, (y-(r.Y+r.H-edgePad))*0.35), false)
+			}
+		}
+	}
+	// Selection handles and Android's teardrop caret handle sit below the line,
+	// so aim 12pt above the fingertip. iOS direct/long-press caret dragging
+	// starts on the text itself, so apply the preserved grab offset instead.
+	targetY := float64(y - 12)
+	if t.held == handleCaret && overscrollKind != overscrollStretch {
+		targetY = float64(y + t.caretOffsetY)
+	}
+	i, found := c.IndexForPoint(float64(x), targetY)
 	if !found {
 		return
 	}
-	t := &f.tx
 	to := sel
 	switch t.held {
 	case handleCaret:
@@ -433,6 +582,9 @@ func (f *fingers) dragHandle(x, y float32) {
 		to.End = max(i, sel.Start+1)
 	}
 	if to != sel && c.setSelection(to) {
+		if t.held == handleCaret {
+			t.caretDragged = true
+		}
 		f.haptic("selection")
 	}
 	f.magnify(x, y)
@@ -546,10 +698,16 @@ func (f *fingers) dragTextNodeEnd(x, y float32) bool {
 }
 
 // releaseHandle lets go of the handle a finger held: the magnifier goes,
-// and the edit menu shows over the selection.
-func (f *fingers) releaseHandle() {
+// and the edit menu shows over the selection (on iOS, releasing a dragged
+// caret leaves the caret ready to type without popping the edit menu).
+func (f *fingers) releaseHandle(canceled bool) {
 	t := &f.tx
+	wasHeld := t.held
 	t.held = handleNone
+	t.caretArmed = false
+	t.caretOffsetY = 0
+	t.caretDragged = false
+	t.caretFromHold = false
 	if sc := t.scope; sc != nil {
 		t.scope = nil
 		if sc.handle {
@@ -565,7 +723,9 @@ func (f *fingers) releaseHandle() {
 		}
 	}
 	f.touchSurface(func(s platform.TouchSurface) { s.HideMagnifier() })
-	f.showEditMenu()
+	if !canceled && (wasHeld != handleCaret || overscrollKind == overscrollStretch) {
+		f.showEditMenu()
+	}
 	f.e.mark(f.e.root, dirtyPaint)
 	f.e.wake()
 }
@@ -640,7 +800,14 @@ func (f *fingers) showEditMenu() {
 	s, ok := f.ends()
 	switch a, b := s.start, s.end; {
 	case ok && s.startShows && s.endShows:
-		x, y = (a.X+b.X)/2, a.Y
+		if !s.caret && math.Abs(a.Y-b.Y) > 1 {
+			// Multi-line selection (e.g. triple-tap paragraph): center horizontally
+			// within the focused input above the top line of the selection.
+			r := e.absRect(e.focused)
+			x, y = float64(r.X+r.W/2), a.Y
+		} else {
+			x, y = (a.X+b.X)/2, a.Y
+		}
 	case ok && s.startShows:
 		x, y = a.X, a.Y
 	case ok:
@@ -681,11 +848,47 @@ func (f *fingers) hideEditMenu() {
 	f.touchSurface(func(s platform.TouchSurface) { s.HideEditMenu() })
 }
 
+// textTargetAt returns the flagTextInput node that a press at (x, y) lands on,
+// or 0 if the press hits a clickable/focusable control (e.g. a Send or
+// KeepFocus button) or empty space outside any text input.
+func (f *fingers) textTargetAt(x, y float32) nodeID {
+	e := f.e
+	p := Point{x, y}
+	id := e.hit(p)
+	if id == 0 {
+		return 0
+	}
+	deep := e.deepHit(p)
+	if !e.within(deep, id) {
+		deep = id
+	} else if e.disabledIn(deep, id) {
+		return 0
+	}
+	var target nodeID
+	e.chain(id, func(a nodeID) bool {
+		n := e.n(a)
+		if n.flags&flagDisabled != 0 {
+			target = 0
+			return true
+		}
+		if target == 0 && n.flags&(flagClickable|flagFocusable|flagTextInput|flagDragWindow) != 0 {
+			target = a
+		}
+		return false
+	})
+	if target != 0 && e.n(target).flags&flagTextInput != 0 {
+		return target
+	}
+	return 0
+}
+
 // textDown notes what has the focus as a finger lands, with its
-// selection, and takes the edit menu away, as a finger landing does.
-func (f *fingers) textDown() {
+// selection, and takes the edit menu away on single taps. On rapid
+// multi-taps (double -> triple tap) on the same focused input, keeps the menu
+// alive until textTapped re-anchors it so UIEditMenuInteraction does not flash.
+func (f *fingers) textDown(x, y float32, clicks int) {
 	e, t := f.e, &f.tx
-	tap := textTap{focus: e.focused, menu: t.menu}
+	tap := textTap{focus: e.focused, clicks: clicks, menu: t.menu}
 	if tap.focus != 0 {
 		tap.focusGen = e.n(tap.focus).gen
 		if e.n(tap.focus).flags&flagTextInput != 0 {
@@ -695,13 +898,18 @@ func (f *fingers) textDown() {
 		}
 	}
 	t.tap = tap
+	if clicks >= 2 && tap.focus != 0 && f.textTargetAt(x, y) == tap.focus && t.menu && t.menuFocus == tap.focus {
+		return
+	}
 	f.hideEditMenu()
 }
 
-// textTapped follows a finger's tap, once the window took it: on a text
-// input, which it placed the caret of, the caret's handle shows, and
-// tapped again on the caret, the menu of what can be done there, unless
-// it showed as the finger landed, as on phones.
+// textTapped follows a finger's tap, once the window took it:
+//   - single tap on empty/new caret: places caret (clears any previous selection
+//     without dismissing the keyboard or popping the menu);
+//   - single tap on the existing caret: toggles the edit menu;
+//   - double tap (word) or triple tap (paragraph): shows or smoothly re-anchors
+//     the edit menu above the selection with dual selection handles.
 func (f *fingers) textTapped(tap textTap, pressed, countAt nodeID) {
 	e, t := f.e, &f.tx
 	id := e.focused
@@ -740,7 +948,14 @@ func (f *fingers) textTapped(tap textTap, pressed, countAt nodeID) {
 	t.id, t.gen = id, e.n(id).gen
 	t.caretAt = f.now()
 	sel := c.Selection().Range
-	if sameField && !tap.menu && sel == tap.sel && sel.Start == sel.End {
+	switch {
+	case sel.Start != sel.End:
+		f.showEditMenu()
+	case tap.clicks >= 2:
+		if t.menu {
+			f.hideEditMenu()
+		}
+	case sameField && !tap.menu && sel == tap.sel:
 		f.showEditMenu()
 	}
 	e.mark(e.root, dirtyPaint)
@@ -748,6 +963,30 @@ func (f *fingers) textTapped(tap textTap, pressed, countAt nodeID) {
 		// The caret's handle goes after a while.
 		e.schedule(caretHandleFor, func() { e.mark(e.root, dirtyPaint); e.wake() })
 	}
+	e.wake()
+}
+
+// selectionCommand keeps handles and edit menu anchored after a touch-invoked
+// selection command ("selectAll" or "selectWord") expands the selection.
+func (f *fingers) selectionCommand() {
+	e, t := f.e, &f.tx
+	id := e.focused
+	if id == 0 || e.n(id).flags&flagTextInput == 0 {
+		return
+	}
+	c, ok := f.textClient()
+	if !ok {
+		return
+	}
+	sel := c.Selection().Range
+	if sel.Start == sel.End {
+		f.hideEditMenu()
+		return
+	}
+	t.id, t.gen = id, e.n(id).gen
+	t.caretAt = f.now()
+	f.showEditMenu()
+	e.mark(e.root, dirtyPaint)
 	e.wake()
 }
 

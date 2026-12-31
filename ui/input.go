@@ -473,7 +473,15 @@ func (e *engine) event(ev platform.SurfaceEvent) bool {
 		fallthrough
 	case platform.TextInput, platform.SurfaceCommand:
 		if e.touch != nil {
-			e.touch.typed()
+			if ev.Kind == platform.SurfaceCommand && (ev.Text == "selectAll" || ev.Text == "selectWord") {
+				if e.byFinger {
+					if f, ok := e.touch.(*fingers); ok && f != nil {
+						defer e.schedule(0, f.selectionCommand)
+					}
+				}
+			} else {
+				e.touch.typed()
+			}
 		}
 	}
 	switch ev.Kind {
@@ -987,6 +995,9 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 	e.countAt = noCount
 	e.menuRelease = nil
 	e.liftFocus.on = false
+	if nm, _ := e.nativeMenus.(*nativeMenus); nm != nil {
+		nm.clearRecentAnchor()
+	}
 	hadTips := e.tips != nil
 	if hadTips {
 		e.tips.pressed()
@@ -1412,6 +1423,14 @@ func (e *engine) setFocus(id nodeID, keyboard bool) {
 	e.focusSeq++
 	seq := e.focusSeq
 	e.focused, e.focusVisible = id, keyboard
+	// Immediately dismiss any active touch edit menu and cancel queued textTapped callbacks
+	// when focus leaves a text input (e.g. tapping an image thumbnail or opening a Modal lightbox).
+	if f, ok := e.touch.(*fingers); ok && f != nil {
+		f.hideEditMenu()
+		if id != f.tx.tap.focus {
+			f.tx.tap.focus = 0
+		}
+	}
 	// The button Space holds down clicks no more as it goes up, though
 	// the focus may come back before it does.
 	e.spaceUp(false)

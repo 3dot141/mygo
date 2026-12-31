@@ -663,6 +663,40 @@ object HostImpl : HostCalls {
         d.show()
     }
 
+    override fun showActionSheet(c: ShowActionSheetCall) {
+        val a = activity ?: run {
+            Go.send(Event.actionSheetPicked(c.req, -1L))
+            return
+        }
+        var answered = false
+        fun answer(i: Long) {
+            if (!answered) {
+                answered = true
+                Go.send(Event.actionSheetPicked(c.req, i))
+            }
+        }
+        val b = AlertDialog.Builder(a)
+        if (c.title.isNotEmpty()) b.setTitle(c.title)
+        if (c.message.isNotEmpty() && c.labels.size <= 2) {
+            b.setMessage(c.message)
+            if (c.labels.isNotEmpty()) {
+                b.setPositiveButton(c.labels[0]) { _, _ -> answer(0L) }
+            }
+            if (c.labels.size > 1) {
+                b.setNeutralButton(c.labels[1]) { _, _ -> answer(1L) }
+            }
+            b.setNegativeButton(c.cancel.ifEmpty { a.getString(android.R.string.cancel) }) { _, _ -> answer(-1L) }
+        } else {
+            b.setItems(c.labels.toTypedArray()) { _, i -> answer(i.toLong()) }
+            b.setNegativeButton(c.cancel.ifEmpty { a.getString(android.R.string.cancel) }) { _, _ -> answer(-1L) }
+        }
+        b.setOnCancelListener { answer(-1L) }
+        val d = b.create()
+        d.setOnDismissListener { boxes.remove(d) }
+        boxes.add(d)
+        d.show()
+    }
+
     /** The message boxes on screen, which go with their Activity. */
     private val boxes = HashSet<AlertDialog>()
 

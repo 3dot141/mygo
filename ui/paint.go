@@ -2050,6 +2050,13 @@ type textPainter interface {
 // Text paints a text laid out with ShapeText at (x, y), in c.
 func (p *Painter) Text(l *TextLayout, x, y float32, c style.Color) { p.glyphs(l, x, y, c, nil) }
 
+func (p *Painter) textShade(c style.Color) text.Shade {
+	if p.e != nil && p.e.theme != nil && p.e.theme.Antialiased {
+		return text.Flat
+	}
+	return text.ShadeOf(c.R, c.G, c.B)
+}
+
 // glyphs paints the glyphs of l at (x, y) in c, or in the color colorAt
 // gives the cluster of a glyph, when it gives one.
 func (p *Painter) glyphs(l *text.Layout, x, y float32, c style.Color, colorAt func(cluster int) (style.Color, bool)) {
@@ -2065,7 +2072,7 @@ func (p *Painter) glyphs(l *text.Layout, x, y float32, c style.Color, colorAt fu
 	// them.
 	gs := p.glyphSpace(l, x, y)
 	s := gs.scale
-	shade := text.ShadeOf(c.R, c.G, c.B)
+	shade := p.textShade(c)
 	start := int32(len(p.s.Glyphs))
 	gc := sceneColor(c.Alpha(p.opacity))
 	gw := p.wide(c.Alpha(p.opacity), style.Color{}, style.Color{})
@@ -2099,7 +2106,7 @@ func (p *Painter) glyphs(l *text.Layout, x, y float32, c style.Color, colorAt fu
 				gc, shade, gw = base, baseShade, baseWide
 				if sc, ok := colorAt(g.Cluster); ok {
 					rc := p.e.theme.Resolve(sc)
-					gc, shade = sceneColor(rc.Alpha(p.opacity)), text.ShadeOf(rc.R, rc.G, rc.B)
+					gc, shade = sceneColor(rc.Alpha(p.opacity)), p.textShade(rc)
 					gw = p.wide(rc.Alpha(p.opacity), style.Color{}, style.Color{})
 				}
 				if gc.A == 0 {

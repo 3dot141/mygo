@@ -43,17 +43,24 @@ var (
 	msgSetBool             func(obj objc.ID, s objc.SEL, v bool)
 	msgInt                 func(obj objc.ID, s objc.SEL) int
 	msgBool                func(obj objc.ID, s objc.SEL) bool
+	msgBoolID              func(obj objc.ID, s objc.SEL, arg objc.ID) bool
 
-	caCurrentMediaTime  func() float64
-	cmMediaSubType      func(desc uintptr) uint32
-	dispatchQueueCreate func(label string, attr uintptr) uintptr
-	poolPush            func() uintptr
-	poolPop             func(pool uintptr)
+	caCurrentMediaTime       func() float64
+	cmMediaSubType           func(desc uintptr) uint32
+	cmFormatDescGetExtension func(desc, key uintptr) uintptr
+	dispatchQueueCreate      func(label string, attr uintptr) uintptr
+	poolPush                 func() uintptr
+	poolPop                  func(pool uintptr)
 
 	// The constants of AVFoundation the engine compares and passes;
 	// CoreVideo's are picture_darwin.go's, with its functions.
 	cvPixelFormatKey, cvMetalCompatibilityKey uintptr
 	avMediaTypeVideo, avPlayedToEnd           uintptr
+	avCharContainsHDR                      objc.ID
+	cmExtTransferFunc, cmExtColorPrimaries uintptr
+	cmExtCLLI                              uintptr
+	cmTransferHLG, cmTransferPQ            uintptr
+	cmPrimaries2020, cmPrimariesP3         uintptr
 
 	// endObserver is told that an item played to its end, for every
 	// engine: items has the engine of each item.
@@ -83,6 +90,8 @@ const (
 
 	pixelFormat420v = 0x34323076 // kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
 	pixelFormat420f = 0x34323066 // kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+	pixelFormatX420 = 0x78343230 // kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+	pixelFormatXF20 = 0x78663230 // kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
 
 	avStatusReadyToPlay = 1
 	avStatusFailed      = 2
@@ -167,6 +176,13 @@ func loadAVFoundation() error {
 			return p
 		}
 		constant := func(lib uintptr, name string) uintptr { return *(*uintptr)(cptr(sym(lib, name))) }
+		optConstant := func(lib uintptr, name string) uintptr {
+			p, err := purego.Dlsym(lib, name)
+			if err != nil || p == 0 {
+				return 0
+			}
+			return *(*uintptr)(cptr(p))
+		}
 		msgSend = sym(objcLib, "objc_msgSend")
 		msgSendStret = msgSend
 		if runtime.GOARCH == "amd64" {
@@ -182,8 +198,12 @@ func loadAVFoundation() error {
 		purego.RegisterFunc(&msgSetBool, msgSend)
 		purego.RegisterFunc(&msgInt, msgSend)
 		purego.RegisterFunc(&msgBool, msgSend)
+		purego.RegisterFunc(&msgBoolID, msgSend)
 		purego.RegisterLibFunc(&caCurrentMediaTime, qc, "CACurrentMediaTime")
 		purego.RegisterLibFunc(&cmMediaSubType, cm, "CMFormatDescriptionGetMediaSubType")
+		if extSym, err := purego.Dlsym(cm, "CMFormatDescriptionGetExtension"); err == nil && extSym != 0 {
+			purego.RegisterFunc(&cmFormatDescGetExtension, extSym)
+		}
 		purego.RegisterLibFunc(&dispatchQueueCreate, sys, "dispatch_queue_create")
 		purego.RegisterLibFunc(&poolPush, objcLib, "objc_autoreleasePoolPush")
 		purego.RegisterLibFunc(&poolPop, objcLib, "objc_autoreleasePoolPop")
@@ -194,6 +214,14 @@ func loadAVFoundation() error {
 		cvMetalCompatibilityKey = constant(cv, "kCVPixelBufferMetalCompatibilityKey")
 		avMediaTypeVideo = constant(av, "AVMediaTypeVideo")
 		avPlayedToEnd = constant(av, "AVPlayerItemDidPlayToEndTimeNotification")
+		avCharContainsHDR = objc.ID(optConstant(av, "AVMediaCharacteristicContainsHDRVideo"))
+		cmExtTransferFunc = optConstant(cm, "kCMFormatDescriptionExtension_TransferFunction")
+		cmExtColorPrimaries = optConstant(cm, "kCMFormatDescriptionExtension_ColorPrimaries")
+		cmExtCLLI = optConstant(cm, "kCMFormatDescriptionExtension_ContentLightLevelInfo")
+		cmTransferHLG = optConstant(cm, "kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG")
+		cmTransferPQ = optConstant(cm, "kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ")
+		cmPrimaries2020 = optConstant(cm, "kCMFormatDescriptionColorPrimaries_ITU_R_2020")
+		cmPrimariesP3 = optConstant(cm, "kCMFormatDescriptionColorPrimaries_P3_D65")
 		if class("AVPlayer") == 0 || class("AVPlayerItemVideoOutput") == 0 {
 			panic("no AVPlayer")
 		}
@@ -277,6 +305,58 @@ type avEngine struct {
 	// it before taking the picture, out of mu: a video that played to its
 	// end without one fails (poll).
 	pictured atomic.Bool
+	// hdr10Bit records whether AVPlayerItemVideoOutput was configured for
+	// native 10-bit x420 frames instead of 8-bit 420v.
+	hdr10Bit atomic.Bool
+	// trackCLL stores the track's MaxCLL (rounded nits) from clli metadata.
+	trackCLL atomic.Uint32
+}
+
+// trackIsHDR reports whether track carries 10-bit HDR (Dolby Vision / HLG /
+// PQ) video that should be decoded natively as 10-bit x420 (P010) and rendered
+// through Metal's HDR/wide-gamut pipeline rather than downgraded to 8-bit SDR.
+func trackIsHDR(track objc.ID) bool {
+	if track == 0 {
+		return false
+	}
+	if avCharContainsHDR != 0 && msgBoolID(track, sel("hasMediaCharacteristic:"), avCharContainsHDR) {
+		return true
+	}
+	if cmFormatDescGetExtension == nil {
+		return false
+	}
+	descs := send(track, "formatDescriptions")
+	if descs == 0 || msgInt(descs, sel("count")) == 0 {
+		return false
+	}
+	desc := uintptr(send(descs, "firstObject"))
+	if desc == 0 {
+		return false
+	}
+	if cmExtTransferFunc != 0 {
+		if tf := cmFormatDescGetExtension(desc, cmExtTransferFunc); tf != 0 {
+			if (cmTransferHLG != 0 && cfEqual(tf, cmTransferHLG)) || (cmTransferPQ != 0 && cfEqual(tf, cmTransferPQ)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// trackMaxCLL reads the track's Content Light Level Info (MaxCLL in nits), or 0.
+func trackMaxCLL(track objc.ID) float32 {
+	if track == 0 || cmFormatDescGetExtension == nil || cmExtCLLI == 0 {
+		return 0
+	}
+	descs := send(track, "formatDescriptions")
+	if descs == 0 || msgInt(descs, sel("count")) == 0 {
+		return 0
+	}
+	desc := uintptr(send(descs, "firstObject"))
+	if desc == 0 {
+		return 0
+	}
+	return parseCLLIData(cmFormatDescGetExtension(desc, cmExtCLLI))
 }
 
 func newEngine(s source) (ui.VideoEngine, error) {
@@ -305,9 +385,22 @@ func newEngine(s source) (ui.VideoEngine, error) {
 		asset = send(send(class("AVURLAsset"), "alloc"), "initWithURL:options:", url, objc.ID(0))
 	}
 	e.item = send(send(class("AVPlayerItem"), "alloc"), "initWithAsset:", asset)
+	pixFmt := uint32(pixelFormat420v)
+	if s.data == nil && strings.HasPrefix(s.url, "file://") {
+		if tracks := send(asset, "tracksWithMediaType:", avMediaTypeVideo); tracks != 0 && msgInt(tracks, sel("count")) > 0 {
+			track := send(tracks, "firstObject")
+			if cll := trackMaxCLL(track); cll > 0 {
+				e.trackCLL.Store(uint32(cll + 0.5))
+			}
+			if trackIsHDR(track) {
+				pixFmt = pixelFormatX420
+				e.hdr10Bit.Store(true)
+			}
+		}
+	}
 	send(asset, "release")
 	attrs := send(class("NSDictionary"), "dictionaryWithObjects:forKeys:count:",
-		unsafe.Pointer(&[2]objc.ID{send(class("NSNumber"), "numberWithUnsignedInt:", uint32(pixelFormat420v)), send(class("NSNumber"), "numberWithBool:", true)}),
+		unsafe.Pointer(&[2]objc.ID{send(class("NSNumber"), "numberWithUnsignedInt:", pixFmt), send(class("NSNumber"), "numberWithBool:", true)}),
 		unsafe.Pointer(&[2]uintptr{cvPixelFormatKey, cvMetalCompatibilityKey}), uint(2))
 	e.output = send(send(class("AVPlayerItemVideoOutput"), "alloc"), "initWithPixelBufferAttributes:", attrs)
 	send(e.item, "addOutput:", e.output)
@@ -515,7 +608,7 @@ func (e *avEngine) Frame(t time.Time) (ui.VideoPicture, bool, bool) {
 			e.w, e.h = int(cvPixelBufferGetWidth(buf)), int(cvPixelBufferGetHeight(buf))
 			// The picture keeps a reference of its own, which it releases
 			// once no renderer draws it.
-			e.pic = PicturePixelBuffer(buf)
+			e.pic = picturePixelBufferWithCLL(buf, float32(e.trackCLL.Load()))
 			e.mu.Lock()
 			if e.state == ui.VideoLoading {
 				e.state = ui.VideoReady
@@ -561,6 +654,9 @@ func (e *avEngine) videoTrack() (interval time.Duration, noPicture error) {
 			codec = fourCC(cmMediaSubType(uintptr(send(descs, "firstObject"))))
 		}
 		return interval, errors.New("video: the system has no decoder for the video (" + codec + ")")
+	}
+	if cll := trackMaxCLL(track); cll > 0 {
+		e.trackCLL.Store(uint32(cll + 0.5))
 	}
 	return interval, nil
 }

@@ -399,4 +399,63 @@ func TestTouchTapButtonWhileTextFocusedDoesNotShowEditMenu(t *testing.T) {
 			t.Fatalf("expected no edit menu after tapping Send button, got %q", menu)
 		}
 	})
+
+	t.Run("tap_thumbnail_opens_modal_and_dismisses_edit_menu", func(t *testing.T) {
+		draft := NewSignal("hello")
+		lightboxOpen := NewSignal(false)
+		tt := NewTester(func() {
+			Column().Style(
+				style.Width(style.Fill), style.Height(style.Fill),
+				style.Justify(style.End), style.Padding(8), style.Gap(8),
+			).Children(func() {
+				Box().Role(RoleButton).Label("Thumb1").Style(style.Width(78), style.Height(60)).OnClick(func() {
+					lightboxOpen.Set(true)
+				})
+				TextInput(draft).Label("Message").Style(style.Width(style.Fill), style.Height(40))
+			})
+			Show(lightboxOpen, func() {
+				Overlay(func() {
+					Box().Label("Lightbox").Focusable().Modal().AutoFocus().Style(
+						style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0),
+					)
+				})
+			})
+		}, 390, 640)
+		defer tt.Close()
+
+		tt.SetInsets(59, 0, 300, 0)
+		tt.Focus("Message")
+		tt.Frame()
+
+		// Tap twice on input to bring up the edit menu first.
+		ir, ok := tt.Find("Message")
+		if !ok {
+			t.Fatalf("Message not found")
+		}
+		ipt := Point{X: ir.X + 20, Y: ir.Y + ir.H/2}
+		tt.FingerDown(ipt)
+		tt.FingerUp(ipt)
+		tt.Advance(20 * time.Millisecond)
+
+		// Now tap the image thumbnail -> opens modal Lightbox, leaves text input focus, and hides edit menu.
+		tr, ok := tt.Find("Thumb1")
+		if !ok {
+			t.Fatalf("Thumb1 not found")
+		}
+		tpt := Point{X: tr.X + tr.W/2, Y: tr.Y + tr.H/2}
+		tt.FingerDown(tpt)
+		tt.Advance(30 * time.Millisecond)
+		tt.FingerUp(tpt)
+		tt.Advance(20 * time.Millisecond)
+
+		if !lightboxOpen.Peek() {
+			t.Fatalf("expected lightbox to open on thumbnail tap")
+		}
+		if tt.Focused("Message") {
+			t.Fatalf("expected Message text input to lose focus when Lightbox opens")
+		}
+		if menu, _ := tt.EditMenu(); menu != nil {
+			t.Fatalf("expected edit menu dismissed when opening Lightbox, got %q", menu)
+		}
+	})
 }

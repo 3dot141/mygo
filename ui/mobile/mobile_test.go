@@ -1622,3 +1622,249 @@ func TestMaterialInkDoesNotBlockSwipes(t *testing.T) {
 		}
 	})
 }
+
+// Zero-crossing stage lock: swiping back from an open trailing state must stop
+// at closed (0) and never cross over to expose leading actions in the same gesture.
+func TestSwipeRowZeroCrossingStageLock(t *testing.T) {
+	var s SwipeState
+	tt := ui.NewTester(func() {
+		SwipeRow(&s, SwipeOptions{
+			Style:    SwipeStylePill,
+			Leading:  []SwipeAction{{Label: "Pin"}},
+			Trailing: []SwipeAction{{Label: "Archive"}},
+		}, func() {
+			ui.Box().Style(style.Height(60), style.Width(style.Fill))
+		})
+	}, 360, 200)
+
+	// 1. Open trailing (left swipe).
+	swipe(tt, ui.Point{X: 300, Y: 30}, ui.Point{X: 200, Y: 30})
+	if got := ui.Untrack(s.offset().Get); got >= 0 {
+		t.Fatalf("expected trailing open (<0), got %v", got)
+	}
+
+	// 2. Drag far right from trailing open -> must clamp at 0 and NEVER mount Leading.
+	tt.FingerDown(ui.Point{X: 120, Y: 30})
+	for i := 1; i <= 10; i++ {
+		tt.FingerMove(ui.Point{X: 120 + float32(i)*22, Y: 30})
+		tt.Advance(16 * time.Millisecond)
+		if slices.Contains(tt.Texts(), "Pin") {
+			t.Fatalf("step %d: closing trailing leaked Leading action Pin", i)
+		}
+	}
+	tt.FingerUp(ui.Point{X: 340, Y: 30})
+	advance(tt, time.Second)
+	if got := ui.Untrack(s.offset().Get); got != 0 {
+		t.Fatalf("closing trailing with long right drag settled at %v, want 0", got)
+	}
+
+	// 3. Open leading (right swipe), then fast left flick -> must stop at 0, not jump to trailing.
+	swipe(tt, ui.Point{X: 40, Y: 30}, ui.Point{X: 140, Y: 30})
+	if got := ui.Untrack(s.offset().Get); got <= 0 {
+		t.Fatalf("expected leading open (>0), got %v", got)
+	}
+	flick(tt, ui.Point{X: 300, Y: 30}, ui.Point{X: 40, Y: 30})
+	if got := ui.Untrack(s.offset().Get); got != 0 {
+		t.Fatalf("fast left flick from leading open settled at %v, want 0", got)
+	}
+
+	// 4. Starting from closed, dragging right then reversing far left in one gesture locks to leading -> stops at 0.
+	tt.FingerDown(ui.Point{X: 180, Y: 30})
+	for i := 1; i <= 4; i++ {
+		tt.FingerMove(ui.Point{X: 180 + float32(i)*15, Y: 30})
+		tt.Advance(16 * time.Millisecond)
+	}
+	for i := 1; i <= 10; i++ {
+		tt.FingerMove(ui.Point{X: 240 - float32(i)*20, Y: 30})
+		tt.Advance(16 * time.Millisecond)
+		if slices.Contains(tt.Texts(), "Archive") {
+			t.Fatalf("reversing from leading drag leaked Trailing action Archive")
+		}
+	}
+	tt.FingerUp(ui.Point{X: 40, Y: 30})
+	advance(tt, time.Second)
+	if got := ui.Untrack(s.offset().Get); got != 0 {
+		t.Fatalf("reversing closed->leading->left settled at %v, want 0", got)
+	}
+}
+
+// Two-stage full-swipe: pulling past arm threshold triggers the primary action on release;
+// pulling back past the hysteresis band disarms it without triggering.
+func TestSwipeRowFullSwipeArmDisarmAndTrigger(t *testing.T) {
+	var s SwipeState
+	snoozed, readCount, moreCount, archived := 0, 0, 0, 0
+	tt := ui.NewTester(func() {
+		SwipeRow(&s, SwipeOptions{
+			Style:              SwipeStylePill,
+			FullSwipeLeading:   true,
+			FullSwipeTrailing:  true,
+			FullSwipeThreshold: 160,
+			Leading: []SwipeAction{
+				{Label: "Snooze", OnTap: func() { snoozed++ }},
+				{Label: "Read", FullSwipe: true, OnTap: func() { readCount++ }},
+			},
+			Trailing: []SwipeAction{
+				{Label: "More", OnTap: func() { moreCount++ }},
+				{Label: "Archive", OnTap: func() { archived++ }},
+			},
+		}, func() {
+			ui.Box().Style(style.Height(64), style.Width(style.Fill))
+		})
+	}, 390, 200)
+
+	// 1. Pull leading past threshold (160) -> release triggers primary ("Read"), closes row.
+	swipe(tt, ui.Point{X: 20, Y: 32}, ui.Point{X: 230, Y: 32})
+	if readCount != 1 || snoozed != 0 || ui.Untrack(s.Open) {
+		t.Fatalf("full-swipe leading: read=%d snooze=%d open=%v, want read=1 snooze=0 open=false", readCount, snoozed, ui.Untrack(s.Open))
+	}
+
+	// 2. Pull trailing past threshold (160), then pull back past hysteresis (160-20=140) to ~110 -> disarms, does NOT trigger.
+	tt.FingerDown(ui.Point{X: 360, Y: 32})
+	for i := 1; i <= 10; i++ {
+		tt.FingerMove(ui.Point{X: 360 - float32(i)*20, Y: 32}) // to 160 (dx = -200, armed)
+		tt.Advance(20 * time.Millisecond)
+	}
+	for i := 1; i <= 5; i++ {
+		tt.FingerMove(ui.Point{X: 160 + float32(i)*18, Y: 32}) // back to 250 (dx = -110, disarmed)
+		tt.Advance(20 * time.Millisecond)
+	}
+	tt.Advance(80 * time.Millisecond) // pause so velocity is 0
+	tt.FingerUp(ui.Point{X: 250, Y: 32})
+	advance(tt, time.Second)
+	if archived != 0 || moreCount != 0 {
+		t.Fatalf("disarmed trailing pull still triggered: archived=%d more=%d", archived, moreCount)
+	}
+	s.Close()
+	advance(tt, time.Second)
+
+	// 3. Pull trailing past threshold and release -> triggers default primary (len-1 = "Archive").
+	swipe(tt, ui.Point{X: 360, Y: 32}, ui.Point{X: 150, Y: 32})
+	if archived != 1 || moreCount != 0 || ui.Untrack(s.Open) {
+		t.Fatalf("full-swipe trailing: archived=%d more=%d open=%v, want archived=1 more=0 open=false", archived, moreCount, ui.Untrack(s.Open))
+	}
+}
+
+func TestComputeSwipePillGeomJellyStages(t *testing.T) {
+	const openW = float32(124)
+	const armW = float32(180)
+
+	// Stage 1: at rest openW, both primary and sibling are exact 44pt circles.
+	p1 := computeSwipePillGeom(openW, openW, armW, true, true, false)
+	s1 := computeSwipePillGeom(openW, openW, armW, true, false, false)
+	if p1.width != swipePillDiameter || p1.scale != 1 || p1.scaleX != 1 || p1.scaleY != 1 || p1.opacity != 1 {
+		t.Fatalf("stage1 primary = %+v, want exact circle", p1)
+	}
+	if s1.width != swipePillDiameter || s1.scale != 1 || s1.opacity != 1 {
+		t.Fatalf("stage1 sibling = %+v, want exact circle", s1)
+	}
+
+	// Stage 1.5: pre-arm tension elongates primary with squash-and-stretch and squeezes sibling.
+	pPre := computeSwipePillGeom(170, openW, armW, true, true, false)
+	sPre := computeSwipePillGeom(170, openW, armW, true, false, false)
+	if !(pPre.width > swipePillDiameter && pPre.scaleX > 1 && pPre.scaleY < 1) {
+		t.Fatalf("pre-arm primary = %+v, want width>44, scaleX>1, scaleY<1", pPre)
+	}
+	if !(sPre.scale < 1 && sPre.opacity < 1 && !sPre.collapse) {
+		t.Fatalf("pre-arm sibling = %+v, want squeezed non-collapsed", sPre)
+	}
+
+	// Stage 2: armed expands primary into wide selected capsule and collapses sibling.
+	pArm := computeSwipePillGeom(190, openW, armW, true, true, true)
+	sArm := computeSwipePillGeom(190, openW, armW, true, false, true)
+	if !(pArm.width >= 112 && pArm.scale > 1 && pArm.opacity == 1 && !pArm.collapse) {
+		t.Fatalf("armed primary = %+v, want wide selected pill", pArm)
+	}
+	if !(sArm.collapse && sArm.width == 0 && sArm.opacity == 0) {
+		t.Fatalf("armed sibling = %+v, want collapsed", sArm)
+	}
+
+	// Non-full-swipe side over-pull keeps circular width without arming.
+	pNoFull := computeSwipePillGeom(150, openW, armW, false, false, false)
+	if pNoFull.width != swipePillDiameter || pNoFull.scaleX <= 1 || pNoFull.scaleY >= 1 {
+		t.Fatalf("non-full-swipe overpull = %+v, want circular width with subtle rubber stretch", pNoFull)
+	}
+
+	// Reveal stage mid-pull (0 < dist < openW) applies droplet squeeze that resolves to 1 at openW.
+	pMid := computeSwipePillGeom(openW/2, openW, armW, true, true, false)
+	if !(pMid.scaleX > 1 && pMid.scaleY < 1) {
+		t.Fatalf("reveal mid-pull = %+v, want droplet squash-and-stretch", pMid)
+	}
+}
+
+func TestSwipeStateDraggingLifecycle(t *testing.T) {
+	var s SwipeState
+	tt := ui.NewTester(func() {
+		SwipeRow(&s, SwipeOptions{
+			Style:    SwipeStylePill,
+			Trailing: []SwipeAction{{Label: "Archive"}},
+		}, func() {
+			ui.Box().Style(style.Height(64), style.Width(style.Fill))
+		})
+	}, 390, 200)
+	defer tt.Close()
+	tt.Frame()
+
+	if ui.Untrack(s.Dragging) {
+		t.Fatalf("initial Dragging = true, want false")
+	}
+
+	// Plain tap (below deadzone): Dragging toggles true on press and resets cleanly on release.
+	tt.FingerDown(ui.Point{X: 200, Y: 32})
+	tt.Frame()
+	if !ui.Untrack(s.Dragging) {
+		t.Fatalf("expected Dragging=true while finger pressed on SwipeRow")
+	}
+	tt.FingerUp(ui.Point{X: 200, Y: 32})
+	tt.Frame()
+	if ui.Untrack(s.Dragging) {
+		t.Fatalf("expected Dragging=false after tap release (must not stick)")
+	}
+
+	// Full horizontal drag: Dragging stays true during move and resets on release.
+	tt.FingerDown(ui.Point{X: 340, Y: 32})
+	tt.Frame()
+	tt.FingerMove(ui.Point{X: 240, Y: 32})
+	tt.Frame()
+	if !ui.Untrack(s.Dragging) {
+		t.Fatalf("expected Dragging=true during horizontal swipe")
+	}
+	tt.FingerUp(ui.Point{X: 240, Y: 32})
+	tt.Frame()
+	if ui.Untrack(s.Dragging) {
+		t.Fatalf("expected Dragging=false after swipe release")
+	}
+}
+
+func TestSwipeRowJellyTransitionAndNoFullSwipeGuard(t *testing.T) {
+	// Verify jelly transition animates Width, Position, Opacity, and Pose with bounce.
+	tr := swipePillJellyTransition()
+	if !tr.Width || !tr.Position || !tr.Opacity || !tr.Pose {
+		t.Fatalf("swipePillJellyTransition missing animated tracks: %+v", tr)
+	}
+	if tr.Animation.Spring.Bounce < 0.25 {
+		t.Fatalf("swipePillJellyTransition bounce = %v, want >= 0.25 for jelly overshoot", tr.Animation.Spring.Bounce)
+	}
+
+	// Side without FullSwipe must never trigger on deep pull.
+	var s SwipeState
+	tapped := 0
+	tt := ui.NewTester(func() {
+		SwipeRow(&s, SwipeOptions{
+			Style: SwipeStylePill,
+			Trailing: []SwipeAction{
+				{Label: "Options"},
+				{Label: "Archive", OnTap: func() { tapped++ }},
+			},
+		}, func() {
+			ui.Box().Style(style.Height(64), style.Width(style.Fill))
+		})
+	}, 390, 200)
+
+	swipe(tt, ui.Point{X: 370, Y: 32}, ui.Point{X: 40, Y: 32})
+	if tapped != 0 {
+		t.Fatalf("non-full-swipe deep pull triggered OnTap %d times, want 0", tapped)
+	}
+	if !ui.Untrack(s.Open) {
+		t.Fatalf("non-full-swipe deep pull should settle open in Stage 1, got closed")
+	}
+}

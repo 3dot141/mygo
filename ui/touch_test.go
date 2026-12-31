@@ -843,6 +843,117 @@ func TestPullToRefreshOverContent(t *testing.T) {
 	}
 }
 
+// ScrollbarInsets shifts the pull-to-refresh indicator below a floating header,
+// crossing refreshPull arms the pull with hysteresis, and ending refresh keeps
+// spinning smoothly during spring-back until it settles back to rest.
+func TestPullToRefreshScrollbarInsetArmedAndDismiss(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	refreshing := NewSignal(false)
+	fired := 0
+	var sv Element
+	const headerH float32 = 60
+	tt := NewTester(func() {
+		sv = ScrollView().
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(18, 18, 18))).
+			ScrollbarInsets(style.Pad(headerH, 0, 0, 0)).
+			PullToRefresh(refreshing, func() { fired++ }).
+			Children(func() {
+				Box().Style(style.Width(style.Fill), style.Height(300), style.Padding(headerH, 0, 0, 0), style.NoShrink(true))
+			})
+	}, 200, 300)
+
+	tt.FingerDown(Point{100, 80})
+	tt.FingerMove(Point{100, 92})
+	tt.Advance(16 * time.Millisecond)
+	// Pull well past refreshPull.
+	tt.FingerMove(Point{100, 260})
+	tt.Frame()
+
+	f := tt.e.touch.(*fingers)
+	o := f.overOf(sv.id)
+	if o == nil || -o.over[1] < refreshPull {
+		t.Fatalf("expected pulled >= %v, got %+v", refreshPull, o)
+	}
+	if !o.armed {
+		t.Fatalf("expected pull to arm once crossing refreshPull")
+	}
+	if got := tt.Haptics(); len(got) != 1 || got[0] != "light" {
+		t.Fatalf("expected exactly one threshold haptic on arm, got %v", got)
+	}
+
+	// Verify indicator pixels appear below headerH (around headerH + offsetY),
+	// not hidden behind y < headerH.
+	pulled := -o.over[1]
+	offsetY := refreshPull*0.5 + (pulled-refreshPull)*0.25
+	cy := int(headerH + offsetY)
+	img := tt.Image()
+	bg := img.RGBAAt(10, cy)
+	foundBelowHeader := false
+	for dy := -12; dy <= 12 && !foundBelowHeader; dy++ {
+		for dx := -12; dx <= 12; dx++ {
+			if img.RGBAAt(100+dx, cy+dy) != bg {
+				foundBelowHeader = true
+				break
+			}
+		}
+	}
+	if !foundBelowHeader {
+		t.Fatalf("expected visible indicator around y=%d below headerH=%.0f", cy, headerH)
+	}
+	for dy := -10; dy <= 10; dy++ {
+		for dx := -10; dx <= 10; dx++ {
+			if img.RGBAAt(100+dx, 24+dy) != bg {
+				t.Fatalf("unexpected indicator pixel behind floating header at (%d,%d)", 100+dx, 24+dy)
+			}
+		}
+	}
+
+	// Pull back well below refreshPull - refreshDisarm -> disarms.
+	tt.FingerMove(Point{100, 120})
+	tt.Frame()
+	if o.armed {
+		t.Fatalf("expected pull to disarm after pulling back below hysteresis threshold (pulled=%v)", -o.over[1])
+	}
+
+	// Pull down again past threshold and lift -> refreshes.
+	tt.FingerMove(Point{100, 260})
+	tt.Frame()
+	if !o.armed {
+		t.Fatalf("expected pull to re-arm after pulling past threshold again")
+	}
+	tt.FingerUp(Point{100, 260})
+	if fired != 1 || !refreshing.Peek() {
+		t.Fatalf("expected refresh to fire once: fired=%d refreshing=%v", fired, refreshing.Peek())
+	}
+	// Threshold haptic fired on initial arm and again on re-arm after disarm,
+	// with NO duplicate buzz on FingerUp.
+	if got := tt.Haptics(); len(got) != 2 {
+		t.Fatalf("expected 2 threshold haptics (arm + re-arm) and no duplicate on release, got %v", got)
+	}
+	for range 40 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if !o.wasRefreshing {
+		t.Fatalf("expected wasRefreshing=true while active")
+	}
+
+	// End refreshing -> stays in smooth spin-fade during spring-back, then clears at rest.
+	refreshing.Set(false)
+	tt.Advance(16 * time.Millisecond)
+	if !o.wasRefreshing {
+		t.Fatalf("expected wasRefreshing to stay true during spring-back")
+	}
+	for range 120 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if _, over := scrollOf(tt, sv); over != 0 || tt.FingersMoving() {
+		t.Fatalf("expected clean settle after refresh: over=%v moving=%v", over, tt.FingersMoving())
+	}
+	if o.wasRefreshing || o.armed {
+		t.Fatalf("expected refresh flags cleared at rest: wasRefreshing=%v armed=%v", o.wasRefreshing, o.armed)
+	}
+}
+
 func BenchmarkNearestPressable(b *testing.B) {
 	tt := NewTester(func() {
 		Box().Style(style.Width(200), style.Height(200)).Children(func() {

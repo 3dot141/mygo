@@ -301,8 +301,11 @@ type track struct {
 	// latch caps the first frame's elapsed step to maxFirst for tracks
 	// created outside a frame, preventing a multi-frame jump when the
 	// display link wakes from idle or page setup delays Frame 1.
-	latch    bool
-	maxFirst time.Duration
+	// justLatched marks a track whose latch fired in the current frame so
+	// Frame 1's own layout/paint/present overrun is also excluded from Frame 2.
+	latch       bool
+	justLatched bool
+	maxFirst    time.Duration
 	// The spring's mass, stiffness and damping, and its precision.
 	m, k, c, eps float64
 	// The curve's, which went from from at start.
@@ -347,7 +350,7 @@ func (t *track) jump(v []float64, now time.Time) {
 	copy(t.value[:], v)
 	copy(t.target[:], v)
 	t.velocity = [maxChannels]float64{}
-	t.moving, t.pending, t.latch, t.at = false, false, false, now
+	t.moving, t.pending, t.latch, t.justLatched, t.at = false, false, false, false, now
 }
 
 // shift moves channel i of the values by d, where they are and where they
@@ -378,6 +381,7 @@ func (t *track) to(target []float64, a Animation, now time.Time) bool {
 	}
 	t.pending = false
 	t.latch = false
+	t.justLatched = false
 	t.retarget(to, a)
 	return t.moving
 }
@@ -408,20 +412,30 @@ func (t *track) retarget(to [maxChannels]float64, a Animation) {
 	t.m, t.k, t.c, t.eps = a.Spring.physics()
 }
 
+// shiftTime advances the track's time anchors by d without moving its value,
+// keeping the next frame from jumping across a heavy first frame's render stall.
+func (t *track) shiftTime(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	t.at = t.at.Add(d)
+	if t.curve {
+		t.start = t.start.Add(d)
+	}
+	if t.pending {
+		t.pendingAt = t.pendingAt.Add(d)
+	}
+}
+
 // advance moves the values to now, heading for a pending target when its
 // delay is over on the way.
 func (t *track) advance(now time.Time) {
 	if t.latch {
 		t.latch = false
+		t.justLatched = true
 		if t.maxFirst > 0 {
 			if excess := now.Sub(t.at) - t.maxFirst; excess > 0 {
-				t.at = t.at.Add(excess)
-				if t.curve {
-					t.start = t.start.Add(excess)
-				}
-				if t.pending {
-					t.pendingAt = t.pendingAt.Add(excess)
-				}
+				t.shiftTime(excess)
 			}
 		}
 	}

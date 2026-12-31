@@ -74,45 +74,46 @@ const (
 	CallPlaceNativeMenus         = 68
 	CallPlaceNativeQuickInputs   = 69
 	CallPlaceNativeTabDocks      = 70
-	CallSetBarItems              = 71
-	CallPluginCall               = 72
-	CallAudioOpen                = 73
-	CallAudioWrite               = 74
-	CallAudioClose               = 75
-	CallHaptic                   = 76
-	CallRequestFrame             = 77
-	CallSetTextInput             = 78
-	CallSetCursor                = 79
-	CallAccessibilityChanged     = 80
-	CallAnnounce                 = 81
-	CallShowMenu                 = 82
-	CallHideMenu                 = 83
-	CallSetBackAvailable         = 84
-	CallShowMagnifier            = 85
-	CallHideMagnifier            = 86
-	CallTextMetrics              = 87
-	CallMeasureText              = 88
-	CallTextAdvances             = 89
-	CallMeasureTextRun           = 90
-	CallDrawText                 = 91
-	CallRegisterFont             = 92
-	CallSetFrameRate             = 93
-	CallSetTabTitle              = 94
-	CallPresentSheet             = 95
-	CallDismissSheet             = 96
-	CallSetSheetDetent           = 97
-	CallSetTitleScroll           = 98
-	CallPictureInPicture         = 99
-	CallReleasePictureInPicture  = 100
-	CallTogglePictureInPicture   = 101
-	CallPictureInPictureRestored = 102
-	CallSetAppBadge              = 103
-	CallNewDataStore             = 104
-	CallCloseDataStore           = 105
-	CallListCookies              = 106
-	CallSetCookie                = 107
-	CallDeleteCookie             = 108
-	CallClearSiteData            = 109
+	CallShowActionSheet          = 71
+	CallSetBarItems              = 72
+	CallPluginCall               = 73
+	CallAudioOpen                = 74
+	CallAudioWrite               = 75
+	CallAudioClose               = 76
+	CallHaptic                   = 77
+	CallRequestFrame             = 78
+	CallSetTextInput             = 79
+	CallSetCursor                = 80
+	CallAccessibilityChanged     = 81
+	CallAnnounce                 = 82
+	CallShowMenu                 = 83
+	CallHideMenu                 = 84
+	CallSetBackAvailable         = 85
+	CallShowMagnifier            = 86
+	CallHideMagnifier            = 87
+	CallTextMetrics              = 88
+	CallMeasureText              = 89
+	CallTextAdvances             = 90
+	CallMeasureTextRun           = 91
+	CallDrawText                 = 92
+	CallRegisterFont             = 93
+	CallSetFrameRate             = 94
+	CallSetTabTitle              = 95
+	CallPresentSheet             = 96
+	CallDismissSheet             = 97
+	CallSetSheetDetent           = 98
+	CallSetTitleScroll           = 99
+	CallPictureInPicture         = 100
+	CallReleasePictureInPicture  = 101
+	CallTogglePictureInPicture   = 102
+	CallPictureInPictureRestored = 103
+	CallSetAppBadge              = 104
+	CallNewDataStore             = 105
+	CallCloseDataStore           = 106
+	CallListCookies              = 107
+	CallSetCookie                = 108
+	CallDeleteCookie             = 109
+	CallClearSiteData            = 110
 )
 
 // Numbers of events.
@@ -193,7 +194,8 @@ const (
 	EventNativeQuickInputOpen     = 74
 	EventNativeQuickInputExpanded = 75
 	EventNativeTabDockSelect      = 76
-	EventSiteDataDone             = 77
+	EventActionSheetPicked        = 77
+	EventSiteDataDone             = 78
 )
 
 // AppInfo is the app's bundle and the system's settings, asked once at start.
@@ -1455,6 +1457,43 @@ func (m *PlaceNativeTabDocks) Encode(w *Writer) {
 
 // Wait reports whether the caller waits for the host to run it.
 func (*PlaceNativeTabDocks) Wait() bool { return false }
+
+// ShowActionSheet is native action sheet / confirmation dialog (iOS UIAlertController .actionSheet with Liquid Glass popover anchoring on iOS 26+); ActionSheetPicked answers with the chosen button index or -1 when cancelled/dismissed.
+type ShowActionSheet struct {
+	ID          int
+	Req         int
+	Title       string
+	Message     string
+	Cancel      string
+	Labels      []string
+	Destructive []bool
+	Disabled    []bool
+	AnchorID    int
+	AnchorX     float64
+	AnchorY     float64
+	AnchorW     float64
+	AnchorH     float64
+}
+
+func (m *ShowActionSheet) Encode(w *Writer) {
+	w.Uvarint(CallShowActionSheet)
+	w.Int(m.ID)
+	w.Int(m.Req)
+	w.String(m.Title)
+	w.String(m.Message)
+	w.String(m.Cancel)
+	w.Strings(m.Labels)
+	w.Bools(m.Destructive)
+	w.Bools(m.Disabled)
+	w.Int(m.AnchorID)
+	w.Float(m.AnchorX)
+	w.Float(m.AnchorY)
+	w.Float(m.AnchorW)
+	w.Float(m.AnchorH)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*ShowActionSheet) Wait() bool { return false }
 
 // SetBarItems is the buttons at the end of the window's navigation bar; BarItemClicked tells which: titles, symbols and icons by index.
 type SetBarItems struct {
@@ -3399,6 +3438,17 @@ type NativeTabDockSelectEvent struct {
 func (m *NativeTabDockSelectEvent) Decode(r *Reader) {
 	m.ID = r.Int()
 	m.Anchor = r.Int()
+	m.Index = r.Int()
+}
+
+// ActionSheetPickedEvent is the index of the chosen button of ShowActionSheet, or -1 when cancelled/dismissed.
+type ActionSheetPickedEvent struct {
+	Req   int
+	Index int
+}
+
+func (m *ActionSheetPickedEvent) Decode(r *Reader) {
+	m.Req = r.Int()
 	m.Index = r.Int()
 }
 
