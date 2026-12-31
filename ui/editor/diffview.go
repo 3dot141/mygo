@@ -587,6 +587,7 @@ func (d *DiffState) GoToHunk(i int) {
 	r := &ed.view.text
 	off := r.LineStart(min(line, r.LineCount()-1))
 	ed.setSels([]sel{ed.newSel(off, off)}, revealCenter)
+	ed.askRevealNow(off)
 }
 
 // Focus gives the keyboard to the editor of the active side when the

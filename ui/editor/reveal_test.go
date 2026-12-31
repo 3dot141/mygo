@@ -382,3 +382,56 @@ func TestFitContentFindBarLeavesWithItsDiff(t *testing.T) {
 		t.Fatalf("the first diff's bar is at %v over the second diff", r)
 	}
 }
+
+// GoToHunk brings a hunk of a FitContent diff into view through the scroll
+// container around it, including across stacked FitContent diffs.
+func TestFitContentDiffGoToHunkScrollsOuterScrollView(t *testing.T) {
+	a1 := longLines(120)
+	b1 := append([]string(nil), a1...)
+	b1[100] = "changed in first file"
+
+	a2 := longLines(120)
+	b2 := append([]string(nil), a2...)
+	b2[90] = "changed in second file"
+
+	d1 := &DiffState{Old: NewBuffer(strings.Join(a1, "\n")), New: NewBuffer(strings.Join(b1, "\n")), Layout: DiffUnified, ExpandUnchanged: true, FitContent: true}
+	d2 := &DiffState{Old: NewBuffer(strings.Join(a2, "\n")), New: NewBuffer(strings.Join(b2, "\n")), Layout: DiffUnified, ExpandUnchanged: true, FitContent: true}
+
+	tt := newTester(func() {
+		ui.ScrollView().Style(fillStyle).Children(func() {
+			ui.Column().Style(style.Width(style.Fill)).Children(func() {
+				DiffView(d1).Style(style.Width(style.Fill), style.NoShrink(true))
+				DiffView(d2).Style(style.Width(style.Fill), style.NoShrink(true))
+			})
+		})
+	}, 800, 400)
+	tt.Frame()
+	tt.Frame()
+
+	if y := scrolled(d1.root); y != 0 {
+		t.Fatalf("scrolled to %v before GoToHunk", y)
+	}
+
+	d2.GoToHunk(0)
+	tt.Frame()
+	tt.Frame()
+
+	y := scrolled(d1.root)
+	if y <= 0 {
+		t.Fatalf("outer scroll view stayed at %v after d2.GoToHunk(0)", y)
+	}
+	hunkTop := (d2.root.Bounds().Y - d1.root.Bounds().Y) + float32(d2.LineTop(DiffNew, 90))
+	if !showsLine(y, hunkTop, 400) {
+		t.Fatalf("outer scroll view scrolled to %v, which doesn't show d2 hunk at %v", y, hunkTop)
+	}
+
+	d1.GoToHunk(0)
+	tt.Frame()
+	tt.Frame()
+
+	y = scrolled(d1.root)
+	hunk1Top := float32(d1.LineTop(DiffNew, 100))
+	if !showsLine(y, hunk1Top, 400) {
+		t.Fatalf("outer scroll view scrolled to %v, which doesn't show d1 hunk at %v", y, hunk1Top)
+	}
+}
