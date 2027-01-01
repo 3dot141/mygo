@@ -115,6 +115,10 @@ type Theme struct {
 	// for the whole delay, as suits the rows of a list, where Themed sets
 	// it for them alone.
 	TooltipWarm time.Duration
+	// PullToRefresh customizes pull-to-refresh hold height, completion dwell,
+	// and indicator drawing for scroll containers using Element.PullToRefresh.
+	// Assigned by pointer so Theme stays comparable.
+	PullToRefresh *PullToRefreshStyle
 
 	// followed is what WithPreferences changed, nil where it has not.
 	followed *followedTheme

@@ -296,6 +296,39 @@ func (el Element) KeyboardDismiss() Element {
 	return el
 }
 
+// PullToRefreshState describes the live geometry and phase of an active
+// pull-to-refresh gesture for a custom Theme.PullToRefresh painter.
+type PullToRefreshState struct {
+	Box          Rect          // Scroll container bounds in window DIPs
+	TopInset     float32       // Combined top inset (underTop + ScrollbarInsets.Top)
+	Pulled       float32       // Current downward pull distance (> 0)
+	Threshold    float32       // Pull distance required to arm and trigger refresh
+	HoldHeight   float32       // Resting height held while refreshing / done
+	Progress     float32       // Normalized pull progress in [0, 1]
+	Armed        bool          // True while finger holds past Threshold (with hysteresis)
+	ArmedAt      time.Time     // When Armed last became true
+	Refreshing   bool          // True while the refreshing signal is true
+	StartedAt    time.Time     // When Refreshing started
+	Done         bool          // True during the post-refresh completion hold (DoneHold)
+	DoneAt       time.Time     // When Refreshing transitioned from true to false
+	Dismissing   bool          // True while springing back after Done/Refreshing
+	Now          time.Time     // Current frame timestamp
+	ReduceMotion bool          // Whether reduced motion is active
+}
+
+// PullToRefreshStyle customizes pull-to-refresh geometry and painting on a Theme.
+// Assigned by pointer so Theme remains comparable.
+type PullToRefreshStyle struct {
+	// HoldHeight is the resting height (DIPs) held while refreshing. Zero uses the default (60).
+	HoldHeight float32
+	// DoneHold is an optional brief pause after refreshing turns false so a
+	// completion animation can play before the scroll container springs back.
+	DoneHold time.Duration
+	// Paint draws the pull-to-refresh indicator inside the scroll container's clip.
+	// When nil, MyGo paints the built-in platform indicator.
+	Paint func(p *Painter, st PullToRefreshState)
+}
+
 // PullToRefresh lets a finger pull a scroll container's content past its
 // top to refresh it, as with iOS's UIRefreshControl and Android's swipe to
 // refresh: an indicator shows, spinning while refreshing is true. A pull
@@ -378,6 +411,8 @@ type overState struct {
 	fired, thrown        bool
 	armed, wasRefreshing bool
 	armedAt              time.Time
+	refreshStartedAt     time.Time
+	doneAt, doneUntil    time.Time
 	// layer caches the container's unstretched content in a temporary GPU
 	// canvas while Android's overscroll stretch is active, so stretch
 	// frames composite one transformed quad instead of re-rasterizing
@@ -921,6 +956,8 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 				-o.over[1] >= refreshDistance() && !tx.more.touch.refreshing.Peek() {
 				o.fired = true
 				o.wasRefreshing = true
+				o.refreshStartedAt = f.now()
+				o.doneAt, o.doneUntil = time.Time{}, time.Time{}
 				if !wasArmed {
 					f.haptic("light")
 				}
@@ -1751,9 +1788,14 @@ func (f *fingers) updatePullArmed(id nodeID, o *overState) {
 		return
 	}
 	if f.refreshHold(id) != 0 {
-		o.armed = false
-		o.wasRefreshing = true
-		return
+		if !o.doneUntil.IsZero() && !f.isRefreshing(id) {
+			// Finger actively grabbed during completion hold: yield immediately.
+			o.doneUntil = time.Time{}
+		} else {
+			o.armed = false
+			o.wasRefreshing = true
+			return
+		}
 	}
 	pulled := -o.over[1]
 	if pulled > 0 {
@@ -1953,13 +1995,65 @@ func (f *fingers) startBounce(id nodeID, vx, vy float32) {
 
 func (f *fingers) holds(id nodeID) bool { return f.t.down && f.t.panning && f.t.target == id }
 
+func (f *fingers) ptrStyle() *PullToRefreshStyle {
+	if f.e != nil && f.e.theme != nil {
+		return f.e.theme.PullToRefresh
+	}
+	return nil
+}
+
+func (f *fingers) ptrHoldDistance() float32 {
+	if overscrollKind == overscrollStretch {
+		return swipeRefreshPull
+	}
+	if st := f.ptrStyle(); st != nil && st.HoldHeight > 0 {
+		return st.HoldHeight
+	}
+	return refreshPull
+}
+
+func (f *fingers) isRefreshing(id nodeID) bool {
+	xe := f.e.ext[id]
+	return xe != nil && xe.more.touch != nil && xe.more.touch.refreshing != nil && xe.more.touch.refreshing.Peek()
+}
+
 // settle springs id back to where it rests, as its pull to refresh ends or
-// starts.
+// starts. When Theme.PullToRefresh.DoneHold is set and refresh ends while the
+// indicator is revealed, hold briefly for the completion animation first.
 func (f *fingers) settle(id nodeID) {
-	if o := f.overOf(id); o != nil && o.fired {
-		// The finger's own pull: the lift springs it already.
-		o.fired = false
+	now := f.now()
+	if f.isRefreshing(id) {
+		if o := f.overOf(id); o != nil {
+			o.doneAt, o.doneUntil = time.Time{}, time.Time{}
+			if o.refreshStartedAt.IsZero() {
+				o.refreshStartedAt = now
+			}
+			if o.fired {
+				// The finger's own pull: the lift springs it already.
+				o.fired = false
+				return
+			}
+		}
+		if f.t.down && f.t.panning && f.t.target == id {
+			return
+		}
+		f.startBounce(id, 0, 0)
 		return
+	}
+	if o := f.overOf(id); o != nil {
+		if o.fired {
+			o.fired = false
+		}
+		if o.wasRefreshing && o.over[1] < 0 && !f.e.reduceMotion && overscrollKind != overscrollStretch {
+			if st := f.ptrStyle(); st != nil && st.DoneHold > 0 {
+				o.doneAt = now
+				o.doneUntil = now.Add(st.DoneHold)
+				f.e.fingersMove = true
+				f.e.mark(id, dirtyPaint)
+				f.e.wake()
+				return
+			}
+		}
 	}
 	if f.t.down && f.t.panning && f.t.target == id {
 		return
@@ -1968,10 +2062,13 @@ func (f *fingers) settle(id nodeID) {
 }
 
 // refreshHold is where id's content rests down past its top: while it
-// refreshes, as far as a pull to refresh.
+// refreshes (or during its optional completion hold), as far as a pull to refresh.
 func (f *fingers) refreshHold(id nodeID) float32 {
-	if xe := f.e.ext[id]; xe != nil && xe.more.touch != nil && xe.more.touch.refreshing != nil && xe.more.touch.refreshing.Peek() {
-		return -refreshDistance()
+	if f.isRefreshing(id) {
+		return -f.ptrHoldDistance()
+	}
+	if o := f.overOf(id); o != nil && !o.doneUntil.IsZero() && f.now().Before(o.doneUntil) {
+		return -f.ptrHoldDistance()
 	}
 	return 0
 }
@@ -2044,6 +2141,19 @@ func (f *fingers) tick(now time.Time) bool {
 				f.e.mark(id, dirtyPaint)
 			}
 		}
+		if !o.doneUntil.IsZero() {
+			if now.Before(o.doneUntil) {
+				f.e.mark(id, dirtyPaint)
+				moving = true
+			} else {
+				o.doneUntil = time.Time{}
+				if !f.holds(id) {
+					f.startBounce(id, 0, 0)
+				}
+				f.e.mark(id, dirtyPaint)
+				moving = true
+			}
+		}
 		if f.refreshHold(id) != 0 && o.over[1] < 0 {
 			o.wasRefreshing = true
 			f.e.mark(id, dirtyPaint)
@@ -2052,8 +2162,10 @@ func (f *fingers) tick(now time.Time) bool {
 			if o.over[1] < 0 {
 				f.e.mark(id, dirtyPaint)
 				moving = true
-			} else {
+			} else if o.doneUntil.IsZero() {
 				o.wasRefreshing = false
+				o.refreshStartedAt = time.Time{}
+				o.doneAt = time.Time{}
 			}
 		} else if o.over[1] < 0 && o.swipe.fading(now) {
 			f.e.mark(id, dirtyPaint)
@@ -2062,6 +2174,12 @@ func (f *fingers) tick(now time.Time) bool {
 		if o.armed && !o.armedAt.IsZero() && now.Sub(o.armedAt) < refreshArmPop {
 			f.e.mark(id, dirtyPaint)
 			moving = true
+		}
+		if o.over[1] < 0 && !o.thrown && !f.e.reduceMotion && f.pulls(id) {
+			if st := f.ptrStyle(); st != nil && st.Paint != nil {
+				f.e.mark(id, dirtyPaint)
+				moving = true
+			}
 		}
 	}
 	return moving
@@ -2535,9 +2653,15 @@ func (f *fingers) paint(p *Painter, id nodeID, box Rect) {
 		return
 	}
 	pulled := -o.over[1]
-	spinning := f.refreshHold(id) != 0
-	if spinning {
+	now := f.now()
+	activeRefreshing := f.isRefreshing(id)
+	done := !activeRefreshing && !o.doneUntil.IsZero() && now.Before(o.doneUntil)
+	spinning := activeRefreshing || done
+	if activeRefreshing {
 		o.wasRefreshing = true
+		if o.refreshStartedAt.IsZero() {
+			o.refreshStartedAt = now
+		}
 	}
 	dismissing := !spinning && o.wasRefreshing
 	if o.thrown && !spinning && !dismissing {
@@ -2550,8 +2674,37 @@ func (f *fingers) paint(p *Painter, id nodeID, box Rect) {
 	}
 	alpha := min(pulled/refreshPull, 1)
 	topInset := float32(0)
-	if xe := f.e.ext[id]; xe != nil && xe.scroll != nil && xe.scroll.bars != nil && xe.scroll.bars.inset.Top > 0 {
-		topInset = xe.scroll.bars.inset.Top
+	if xe := f.e.ext[id]; xe != nil && xe.scroll != nil {
+		// extendUnderTop pulls the scroll container up under SafeArea.Top (underTop)
+		// and shifts children down by underTop, so the revealed pull zone starts at
+		// box.Y + underTop + bars.inset.Top.
+		if xe.scroll.underTop > 0 {
+			topInset += xe.scroll.underTop
+		}
+		if xe.scroll.bars != nil && xe.scroll.bars.inset.Top > 0 {
+			topInset += xe.scroll.bars.inset.Top
+		}
+	}
+	progress := min(max((pulled-6)/(refreshPull-6), 0), 1)
+	if st := f.ptrStyle(); st != nil && st.Paint != nil {
+		st.Paint(p, PullToRefreshState{
+			Box:          box,
+			TopInset:     topInset,
+			Pulled:       pulled,
+			Threshold:    refreshPull,
+			HoldHeight:   f.ptrHoldDistance(),
+			Progress:     progress,
+			Armed:        o.armed,
+			ArmedAt:      o.armedAt,
+			Refreshing:   activeRefreshing,
+			StartedAt:    o.refreshStartedAt,
+			Done:         done,
+			DoneAt:       o.doneAt,
+			Dismissing:   dismissing,
+			Now:          now,
+			ReduceMotion: f.e.reduceMotion,
+		})
+		return
 	}
 	offsetY := pulled * 0.5
 	if pulled > refreshPull {
@@ -2562,10 +2715,9 @@ func (f *fingers) paint(p *Painter, id nodeID, box Rect) {
 	// Drawn with Painter.Transform + rounded Fill capsules because Painter.Line
 	// only supports axis-aligned horizontal/vertical strokes.
 	const spokes = 12
-	progress := min(max((pulled-6)/(refreshPull-6), 0), 1)
 	lead := 0
 	if spinning || dismissing {
-		lead = int(f.now().UnixMilli()/75) % spokes
+		lead = int(now.UnixMilli()/75) % spokes
 	}
 	scale := float32(1)
 	baseAngle := float64(0)

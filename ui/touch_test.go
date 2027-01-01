@@ -1009,6 +1009,166 @@ func TestPullToRefreshScrollbarInsetArmedAndDismiss(t *testing.T) {
 	}
 }
 
+// On iOS (TitleScrolls() == true), extendUnderTop pulls the ScrollView up to y=0
+// with sc.underTop == SafeArea.Top and shifts children down by sc.underTop.
+// The pull-to-refresh indicator must include sc.underTop in its top inset so it
+// never collides with a floating header sitting below the status bar.
+func TestPullToRefreshUnderTopTitleScrolls(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	refreshing := NewSignal(false)
+	var sv Element
+	const safeTop float32 = 59
+	const headerH float32 = 60
+	tt := NewTester(func() {
+		sv = ScrollView().
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(18, 18, 18))).
+			ScrollbarInsets(style.Pad(headerH, 0, 0, 0)).
+			PullToRefresh(refreshing, func() {}).
+			Children(func() {
+				Box().Style(style.Width(style.Fill), style.Height(500), style.Padding(headerH, 0, 0, 0), style.NoShrink(true))
+			})
+	}, 240, 480)
+	h := &titleScrollHost{testHost: tt.h}
+	tt.e.host = h
+	tt.e.enableTouch()
+	tt.SetInsets(safeTop, 0, 34, 0)
+	tt.Frame()
+
+	// Pull past refreshPull below the floating header.
+	tt.FingerDown(Point{120, 160})
+	tt.FingerMove(Point{120, 174})
+	tt.Advance(16 * time.Millisecond)
+	tt.FingerMove(Point{120, 340})
+	tt.Frame()
+
+	f := tt.e.touch.(*fingers)
+	o := f.overOf(sv.id)
+	if o == nil || -o.over[1] < refreshPull {
+		t.Fatalf("expected pulled >= %v, got %+v", refreshPull, o)
+	}
+	pulled := -o.over[1]
+	offsetY := refreshPull*0.5 + (pulled-refreshPull)*0.25
+	cy := int(safeTop + headerH + offsetY)
+	img := tt.Image()
+	bg := img.RGBAAt(12, cy)
+	foundBelow := false
+	for dy := -14; dy <= 14 && !foundBelow; dy++ {
+		for dx := -14; dx <= 14; dx++ {
+			if img.RGBAAt(120+dx, cy+dy) != bg {
+				foundBelow = true
+				break
+			}
+		}
+	}
+	if !foundBelow {
+		t.Fatalf("expected indicator below safeTop+headerH around y=%d (safeTop=%.0f headerH=%.0f pulled=%.1f)", cy, safeTop, headerH, pulled)
+	}
+	// Must NOT collide inside the floating top bar [safeTop, safeTop+headerH-8].
+	for y := int(safeTop) + 4; y <= int(safeTop+headerH)-10; y++ {
+		for dx := -12; dx <= 12; dx++ {
+			if img.RGBAAt(120+dx, y) != bg {
+				t.Fatalf("indicator collided with floating header at (%d,%d); missing underTop?", 120+dx, y)
+			}
+		}
+	}
+}
+
+// Theme.PullToRefresh delegates indicator drawing to a custom painter with
+// live PullToRefreshState, supports custom HoldHeight, and holds briefly for
+// DoneHold before springing back cleanly to rest.
+func TestPullToRefreshCustomPainterAndDoneHold(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	refreshing := NewSignal(false)
+	var sv Element
+	var seen []PullToRefreshState
+	const customHold float32 = 80
+	const doneHold = 300 * time.Millisecond
+	ptrStyle := &PullToRefreshStyle{
+		HoldHeight: customHold,
+		DoneHold:   doneHold,
+		Paint: func(p *Painter, st PullToRefreshState) {
+			seen = append(seen, st)
+			cy := st.Box.Y + st.TopInset + st.Pulled*0.5
+			p.Fill(Rect{st.Box.X + st.Box.W/2 - 6, cy - 6, 12, 12}, style.RGB(234, 185, 91), 6)
+		},
+	}
+	tt := NewTester(func() {
+		th := DarkTheme()
+		th.PullToRefresh = ptrStyle
+		Current().SetTheme(th)
+		sv = ScrollView().
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(10, 10, 10))).
+			ScrollbarInsets(style.Pad(60, 0, 0, 0)).
+			PullToRefresh(refreshing, func() {}).
+			Children(func() {
+				Box().Style(style.Width(style.Fill), style.Height(500), style.Padding(60, 0, 0, 0), style.NoShrink(true))
+			})
+	}, 240, 480)
+	h := &titleScrollHost{testHost: tt.h}
+	tt.e.host = h
+	tt.e.enableTouch()
+	tt.SetInsets(59, 0, 34, 0)
+	tt.Frame()
+
+	// Pull past threshold -> Armed + TopInset includes underTop(59)+header(60)=119.
+	tt.FingerDown(Point{120, 160})
+	tt.FingerMove(Point{120, 174})
+	tt.Advance(16 * time.Millisecond)
+	tt.FingerMove(Point{120, 350})
+	tt.Frame()
+	if len(seen) == 0 {
+		t.Fatal("expected custom PullToRefresh painter to be called while pulling")
+	}
+	last := seen[len(seen)-1]
+	if last.TopInset != 119 {
+		t.Fatalf("expected TopInset=119 (59 underTop + 60 inset), got %.1f", last.TopInset)
+	}
+	if !last.Armed || last.Refreshing || last.Done {
+		t.Fatalf("unexpected armed state: %+v", last)
+	}
+
+	// Lift finger -> enters Refreshing and rests at customHold (80pt).
+	tt.FingerUp(Point{120, 350})
+	for range 40 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	_, over := scrollOf(tt, sv)
+	if abs32(-over-customHold) > 1.5 {
+		t.Fatalf("expected resting pull near HoldHeight=%.0f, got %.1f", customHold, -over)
+	}
+	last = seen[len(seen)-1]
+	if !last.Refreshing || last.Done || last.StartedAt.IsZero() {
+		t.Fatalf("expected active Refreshing state, got %+v", last)
+	}
+
+	// Refresh ends -> enters DoneHold (Done=true, stays held near customHold).
+	refreshing.Set(false)
+	tt.Advance(80 * time.Millisecond)
+	last = seen[len(seen)-1]
+	if last.Refreshing || !last.Done || last.DoneAt.IsZero() {
+		t.Fatalf("expected Done hold state after refreshing=false, got %+v", last)
+	}
+	_, overDuringDone := scrollOf(tt, sv)
+	if abs32(-overDuringDone-customHold) > 2 {
+		t.Fatalf("expected content held at %.0f during DoneHold, got %.1f", customHold, -overDuringDone)
+	}
+
+	// Advance past DoneHold -> enters Dismissing and settles cleanly to 0.
+	sawDismissing := false
+	for range 140 {
+		tt.Advance(16 * time.Millisecond)
+		if len(seen) > 0 && seen[len(seen)-1].Dismissing {
+			sawDismissing = true
+		}
+	}
+	if !sawDismissing {
+		t.Fatal("expected Dismissing state during post-Done spring-back")
+	}
+	if _, overFinal := scrollOf(tt, sv); overFinal != 0 || tt.FingersMoving() {
+		t.Fatalf("expected clean settle to 0, got over=%v moving=%v", overFinal, tt.FingersMoving())
+	}
+}
+
 func BenchmarkNearestPressable(b *testing.B) {
 	tt := NewTester(func() {
 		Box().Style(style.Width(200), style.Height(200)).Children(func() {
