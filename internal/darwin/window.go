@@ -3596,6 +3596,39 @@ func (w *window) loadFailed(err id, fallback string) {
 	w.h.LoadFailed(url, code, desc)
 }
 
+const webViewMinPinchPageZoom = 0.25
+
+// nextWebViewPinchPageZoom routes a trackpad pinch over a WKWebView with
+// PinchZoom enabled: AppKit's allowsMagnification clamps magnification >= 1.0,
+// so pinching inward at or below 1.0x drives WKWebView.pageZoom down to 0.25x
+// and smoothly returns to 1.0x before handing back to optical magnification.
+func nextWebViewPinchPageZoom(pz, mag, delta float64) (next float64, setPageZoom, forwardSuper bool) {
+	if pz <= 0 {
+		pz = 1
+	}
+	if mag <= 0 {
+		mag = 1
+	}
+	if pz >= 0.999 && (mag > 1.01 || delta >= 0) {
+		return pz, false, true
+	}
+	if delta == 0 {
+		return pz, false, false
+	}
+	factor := 1 + delta
+	if factor < 0.2 {
+		factor = 0.2
+	}
+	next = pz * factor
+	if next < webViewMinPinchPageZoom {
+		next = webViewMinPinchPageZoom
+	}
+	if next >= 1.0 {
+		return 1.0, true, next > 1.001 && mag <= 1.01
+	}
+	return next, true, false
+}
+
 // registerWebViewClass registers the web view's class, a subclass of
 // WKWebView, as WebKit is opened (openWebKit).
 func registerWebViewClass() {
@@ -3611,6 +3644,21 @@ func registerWebViewClass() {
 				w.top().pressedLeft(ev)
 			}
 			mouseEventSuper(self, cmd, ev)
+		}),
+		method("magnifyWithEvent:", func(self id, cmd objc.SEL, ev id) {
+			if w := theBackend.byWebView[self]; w != nil && w.opts != nil && w.opts.PinchZoom && respondsTo(self, "pageZoom") {
+				delta := msgFloat(ev, sel("magnification"))
+				pz := msgFloat(self, sel("pageZoom"))
+				mag := msgFloat(self, sel("magnification"))
+				next, setPZ, forward := nextWebViewPinchPageZoom(pz, mag, delta)
+				if setPZ {
+					msgSetFloat(self, sel("setPageZoom:"), next)
+				}
+				if !forward {
+					return
+				}
+			}
+			sendSuper(self, "MyGoWebView", cmd, uintptr(ev))
 		}),
 		// Files dropped on the page: the page gets File objects, the app
 		// their paths.

@@ -39,6 +39,9 @@ func Zoomable(z *ui.Signal[Zoom], o ZoomOptions, content func()) ui.Element {
 	if o.DoubleTap <= 0 {
 		o.DoubleTap = 2
 	}
+	// rest is the fit scale double-tap toggles to/from: 1 when 1 is within
+	// [Min, Max], otherwise clamped to the nearest bound.
+	rest := max(o.Min, min(float32(1), o.Max))
 	// sprung is the box's size as a double tap zoomed, which goes there
 	// with a spring; fingers, and another size, move it at once.
 	sprung := ui.NewSignal(ui.Size{})
@@ -82,10 +85,10 @@ func Zoomable(z *ui.Signal[Zoom], o ZoomOptions, content func()) ui.Element {
 		case ui.PointerPress:
 			last = ev.Window
 			if ev.Clicks == 2 {
-				v := z.Peek()
+				v := within(z.Peek(), size.Peek())
 				b := box.Bounds()
-				if v.Scale > o.Min {
-					v = Zoom{Scale: o.Min, Rotation: v.Rotation}
+				if v.Scale > rest*1.02 || v.Scale < rest*0.98 {
+					v = Zoom{Scale: rest, Rotation: v.Rotation}
 				} else {
 					v.Scale = max(o.Min, min(o.DoubleTap, o.Max))
 					v.X = (b.W/2 - ev.X) * (v.Scale - 1)

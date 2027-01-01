@@ -82,3 +82,33 @@ func TestEmbeddedWebViewScrollReachesSurface(t *testing.T) {
 		send(view, "release")
 	})
 }
+
+func TestNextWebViewPinchPageZoom(t *testing.T) {
+	// Zooming in from 1.0x forwards to WKWebView's optical magnification.
+	if next, setPZ, fwd := nextWebViewPinchPageZoom(1.0, 1.0, 0.15); setPZ || !fwd || next != 1.0 {
+		t.Fatalf("zoom-in from 1.0: got (%v, %v, %v), want (1.0, false, true)", next, setPZ, fwd)
+	}
+	// Zooming out while optically magnified > 1.0x lets WebKit shrink magnification first.
+	if next, setPZ, fwd := nextWebViewPinchPageZoom(1.0, 1.6, -0.1); setPZ || !fwd || next != 1.0 {
+		t.Fatalf("zoom-out while mag=1.6: got (%v, %v, %v), want (1.0, false, true)", next, setPZ, fwd)
+	}
+	// Pinching inward at 1.0x shrinks pageZoom below 1.0x without forwarding to magnification.
+	if next, setPZ, fwd := nextWebViewPinchPageZoom(1.0, 1.0, -0.2); !setPZ || fwd || next < 0.799 || next > 0.801 {
+		t.Fatalf("zoom-out at 1.0: got (%v, %v, %v), want (0.8, true, false)", next, setPZ, fwd)
+	}
+	// Extreme pinch-in clamps cleanly at 0.25x.
+	if next, setPZ, fwd := nextWebViewPinchPageZoom(0.3, 1.0, -0.5); !setPZ || fwd || next != webViewMinPinchPageZoom {
+		t.Fatalf("zoom-out clamp: got (%v, %v, %v), want (0.25, true, false)", next, setPZ, fwd)
+	}
+	// Gesture begin/end (delta=0) while shrunk holds pageZoom without forwarding.
+	if next, setPZ, fwd := nextWebViewPinchPageZoom(0.5, 1.0, 0); setPZ || fwd || next != 0.5 {
+		t.Fatalf("delta=0 while shrunk: got (%v, %v, %v), want (0.5, false, false)", next, setPZ, fwd)
+	}
+	// Pinching outward from shrunk grows pageZoom toward 1.0x, then hands off above 1.0x.
+	if next, setPZ, fwd := nextWebViewPinchPageZoom(0.5, 1.0, 0.2); !setPZ || fwd || next < 0.599 || next > 0.601 {
+		t.Fatalf("zoom-in from 0.5: got (%v, %v, %v), want (0.6, true, false)", next, setPZ, fwd)
+	}
+	if next, setPZ, fwd := nextWebViewPinchPageZoom(0.95, 1.0, 0.2); !setPZ || !fwd || next != 1.0 {
+		t.Fatalf("zoom-in across 1.0: got (%v, %v, %v), want (1.0, true, true)", next, setPZ, fwd)
+	}
+}

@@ -80,3 +80,49 @@ func TestZoomablePinchAnchoredToHeldFingerAndTwoFingerPan(t *testing.T) {
 		t.Fatalf("two-finger pan: got %+v, want Scale=2 X=75 Y=85", got)
 	}
 }
+
+func TestZoomablePinchOutBelowOneAndDoubleTapRestoresFit(t *testing.T) {
+	z := ui.NewSignal(Zoom{Scale: 1})
+	tt := ui.NewTester(func() {
+		Zoomable(z, ZoomOptions{Min: 0.25, Max: 6, DoubleTap: 2.5}, func() {
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Label("photo")
+		}).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 400, 400)
+	defer tt.Close()
+
+	// Pinch inward from 1.0x shrinks below 1.0x and stays centered.
+	tt.PinchPan(ui.Point{X: 140, Y: 160}, 10, -10, 0.5)
+	tt.Frame()
+	if got := z.Peek(); got.Scale != 0.5 || got.X != 0 || got.Y != 0 {
+		t.Fatalf("pinch below 1.0x: got %+v, want Scale=0.5 X=0 Y=0", got)
+	}
+
+	// Pinch further inward clamps cleanly at Min (0.25).
+	tt.PinchPan(ui.Point{X: 200, Y: 200}, 0, 0, 0.2)
+	tt.Frame()
+	if got := z.Peek(); got.Scale != 0.25 || got.X != 0 || got.Y != 0 {
+		t.Fatalf("pinch past min: got %+v, want Scale=0.25 X=0 Y=0", got)
+	}
+
+	// Double-tap from shrunk (<1.0x) restores 1.0x instead of clamping to Min.
+	tt.PressButton(ui.Point{X: 200, Y: 200}, 0, 2)
+	tt.ReleaseButton(ui.Point{X: 200, Y: 200}, 0)
+	tt.Frame()
+	if got := z.Peek(); got.Scale != 1.0 || got.X != 0 || got.Y != 0 {
+		t.Fatalf("double-tap from 0.25x: got %+v, want Scale=1.0 X=0 Y=0", got)
+	}
+
+	// Double-tap at 1.0x zooms in to DoubleTap (2.5x), and a second double-tap returns to 1.0x.
+	tt.PressButton(ui.Point{X: 200, Y: 200}, 0, 2)
+	tt.ReleaseButton(ui.Point{X: 200, Y: 200}, 0)
+	tt.Frame()
+	if got := z.Peek(); got.Scale != 2.5 {
+		t.Fatalf("double-tap from 1.0x: got %+v, want Scale=2.5", got)
+	}
+	tt.PressButton(ui.Point{X: 200, Y: 200}, 0, 2)
+	tt.ReleaseButton(ui.Point{X: 200, Y: 200}, 0)
+	tt.Frame()
+	if got := z.Peek(); got.Scale != 1.0 || got.X != 0 || got.Y != 0 {
+		t.Fatalf("double-tap from 2.5x: got %+v, want Scale=1.0 X=0 Y=0", got)
+	}
+}

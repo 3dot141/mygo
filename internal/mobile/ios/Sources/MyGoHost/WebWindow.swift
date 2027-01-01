@@ -4,7 +4,7 @@ import UIKit
 import UIKit.UIGestureRecognizerSubclass
 import WebKit
 
-final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
+final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate {
     let webView: WKWebView
     private let messages = MessageHandler()
     private var observers: [NSKeyValueObservation] = []
@@ -13,6 +13,11 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
     private var appLoad = false
     private var pinchZoom = false
     private let scrollToContainer: Bool
+    private var zoomOutPinch: UIPinchGestureRecognizer?
+    private var zoomOutActive = false
+    private var zoomOutStartPageZoom: CGFloat = 1
+    private var zoomOutAnchorScale: CGFloat = 1
+    private var zoomOutBeganAtMin = false
     var userAgent = ""
 
     init(id: Int, _ c: CreateWindowCall) {
@@ -38,6 +43,15 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
         webView.isInspectable = c.inspectable
         if !c.userAgent.isEmpty { webView.customUserAgent = c.userAgent }
         pinchZoom = c.pinchZoom
+        if pinchZoom {
+            let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handleZoomOutPinch(_:)))
+            pinch.cancelsTouchesInView = false
+            pinch.delaysTouchesBegan = false
+            pinch.delaysTouchesEnded = false
+            pinch.delegate = self
+            webView.addGestureRecognizer(pinch)
+            zoomOutPinch = pinch
+        }
         if scrollToContainer {
             webView.scrollView.isScrollEnabled = false
             webView.scrollView.bounces = false
@@ -151,7 +165,7 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         appLoad = false
-        if !pinchZoom { webView.scrollView.pinchGestureRecognizer?.isEnabled = false }
+        syncPinchZoomGestureState()
         if scrollToContainer { webView.scrollView.isScrollEnabled = false }
         Go.send(Event.navigationCommitted(id: id, url: webView.url?.absoluteString ?? ""))
     }
@@ -238,6 +252,62 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
         let o = "\(origin.protocol)://\(origin.host)" + (origin.port != 0 ? ":\(origin.port)" : "")
         let allow = Go.answer(Event.permissionRequested(id: id, kinds: kinds, origin: o)) { PermissionRequestedReply(&$0).allow } ?? false
         decisionHandler(allow ? .grant : .deny)
+    }
+
+    func setPageZoom(_ factor: Double) {
+        let clamped = max(0.25, min(5.0, factor))
+        webView.pageZoom = CGFloat(clamped)
+        syncPinchZoomGestureState()
+    }
+
+    private func syncPinchZoomGestureState() {
+        webView.scrollView.pinchGestureRecognizer?.isEnabled = pinchZoom && webView.pageZoom >= 0.999
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        g === zoomOutPinch
+    }
+
+    @objc private func handleZoomOutPinch(_ g: UIPinchGestureRecognizer) {
+        guard pinchZoom else { return }
+        let sv = webView.scrollView
+        switch g.state {
+        case .began:
+            let curPZ = max(0.25, webView.pageZoom)
+            zoomOutStartPageZoom = curPZ
+            zoomOutAnchorScale = 1.0
+            zoomOutBeganAtMin = sv.zoomScale <= sv.minimumZoomScale + 0.02
+            zoomOutActive = curPZ < 0.999
+            if zoomOutActive {
+                sv.pinchGestureRecognizer?.isEnabled = false
+            }
+        case .changed:
+            if !zoomOutActive {
+                if zoomOutBeganAtMin && g.scale < 0.97 && sv.zoomScale <= sv.minimumZoomScale + 0.05 {
+                    zoomOutActive = true
+                    zoomOutStartPageZoom = max(0.25, webView.pageZoom)
+                    zoomOutAnchorScale = max(0.01, g.scale)
+                    sv.pinchGestureRecognizer?.isEnabled = false
+                } else {
+                    return
+                }
+            }
+            let rel = g.scale / max(0.01, zoomOutAnchorScale)
+            let next = max(0.25, min(1.0, zoomOutStartPageZoom * rel))
+            if abs(next - webView.pageZoom) >= 0.004 || next == 0.25 || next == 1.0 {
+                webView.pageZoom = next
+            }
+        case .ended, .cancelled, .failed:
+            if zoomOutActive {
+                if webView.pageZoom >= 0.98 {
+                    webView.pageZoom = 1.0
+                }
+                zoomOutActive = false
+            }
+            syncPinchZoomGestureState()
+        default:
+            break
+        }
     }
 
     @objc private func wheeled(_ g: UIPanGestureRecognizer) {
