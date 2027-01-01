@@ -500,6 +500,61 @@ func TestTouchLongPress(t *testing.T) {
 	}
 }
 
+// TrackActiveTouch lets an OnLongPress handler claim the still-held finger
+// for press-drag-release menu scrubbing without lifting first.
+func TestTouchTrackActiveTouchAfterLongPress(t *testing.T) {
+	var moves []Point
+	var ended Point
+	var endCount int
+	var endCanceled bool
+	clicks := 0
+
+	tt := NewTester(func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill)).
+			OnClick(func() { clicks++ }).
+			OnLongPress(func() {
+				if !Current().TrackActiveTouch(
+					func(p Point) { moves = append(moves, p) },
+					func(p Point, canceled bool) {
+						ended = p
+						endCanceled = canceled
+						endCount++
+					},
+				) {
+					t.Errorf("expected TrackActiveTouch to claim active long-press finger")
+				}
+			})
+	}, 200, 200)
+
+	tt.FingerDown(Point{40, 40})
+	tt.Advance(600 * time.Millisecond)
+	tt.FingerMove(Point{40, 95})
+	tt.FingerMove(Point{45, 130})
+	tt.FingerUp(Point{45, 130})
+
+	if len(moves) != 2 || moves[0] != (Point{40, 95}) || moves[1] != (Point{45, 130}) {
+		t.Fatalf("unexpected scrub moves: %+v", moves)
+	}
+	if endCount != 1 || endCanceled || ended != (Point{45, 130}) {
+		t.Fatalf("unexpected scrub end: count=%d canceled=%v pt=%+v", endCount, endCanceled, ended)
+	}
+	if clicks != 0 {
+		t.Fatalf("expected 0 underlying clicks after long-press scrub, got %d", clicks)
+	}
+
+	// Cancel path also cleans up and notifies onEnd(..., true).
+	moves = nil
+	endCount, endCanceled = 0, false
+	tt.Advance(time.Second)
+	tt.FingerDown(Point{40, 40})
+	tt.Advance(600 * time.Millisecond)
+	tt.FingerMove(Point{40, 80})
+	tt.FingerCancel()
+	if endCount != 1 || !endCanceled {
+		t.Fatalf("expected canceled scrub end, count=%d canceled=%v", endCount, endCanceled)
+	}
+}
+
 // What follows the pointer across, as a slider, in a list takes what goes
 // across, and leaves what goes down to the list.
 func TestTouchDragAcrossInScroll(t *testing.T) {

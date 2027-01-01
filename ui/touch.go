@@ -231,6 +231,33 @@ func (el Element) OnLongPress(fn func()) Element {
 	return el
 }
 
+// TrackActiveTouch hands the currently active touch finger (for example,
+// inside an OnLongPress callback) to onMove and onEnd so a newly opened
+// menu or popover can track continuous press-drag-release scrubbing without
+// requiring the user to lift their finger first. It returns true when an
+// active touch was claimed.
+func (c *Context) TrackActiveTouch(onMove func(Point), onEnd func(Point, bool)) bool {
+	if c == nil || c.e == nil || c.e.touch == nil {
+		return false
+	}
+	f, ok := c.e.touch.(*fingers)
+	if !ok || !f.t.down {
+		return false
+	}
+	f.stopTimers()
+	f.cancelPress()
+	f.t.waiting = false
+	f.t.panning = false
+	f.t.swallow = false
+	f.t.caught = false
+	f.t.lifted = false
+	f.t.selecting = false
+	f.t.aimX, f.t.aimY = 0, 0
+	f.t.trackMove = onMove
+	f.t.trackEnd = onEnd
+	return true
+}
+
 // AlwaysBounce lets a finger pull a scroll container or List past its ends
 // along the axes it scrolls even when the content fits. It bounces on iOS
 // and stretches on Android. It has no effect on systems without overscroll.
@@ -404,6 +431,11 @@ type touchPan struct {
 	// selecting says it long-pressed a word of a text input or a text that
 	// can be selected, whose press it holds: its moves extend the selection.
 	selecting bool
+	// trackMove and trackEnd receive continuous finger movement and release
+	// when a callback (e.g. OnLongPress) claims the active touch via
+	// Context.TrackActiveTouch for press-drag-release scrubbing.
+	trackMove func(Point)
+	trackEnd  func(Point, bool)
 	// aimX and aimY are how far from the finger what it took is.
 	aimX, aimY float32
 	samples    [touchHistory]touchSample
@@ -546,6 +578,11 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 	x, y := float32(ev.X), float32(ev.Y)
 	switch ev.Kind {
 	case platform.PointerDown:
+		if prevEnd := t.trackEnd; prevEnd != nil {
+			px, py := t.lx, t.ly
+			t.trackMove, t.trackEnd = nil, nil
+			e.handle(func() { prevEnd(Point{px, py}, true) })
+		}
 		f.stopTimers()
 		f.tx.caretArmed = false
 		*t = touchPan{down: true, x0: x, y0: y, lx: x, ly: y, aimX: t.aimX, aimY: t.aimY}
@@ -614,6 +651,13 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 		}
 		if f.tx.held != handleNone {
 			f.dragHandle(x, y)
+			return true
+		}
+		if t.trackMove != nil || t.trackEnd != nil {
+			t.lx, t.ly = x, y
+			if fn := t.trackMove; fn != nil {
+				e.handle(func() { fn(Point{x, y}) })
+			}
 			return true
 		}
 		if t.lifted || t.taker != 0 && t.taker == e.pressed {
@@ -745,6 +789,19 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 		if f.tx.held != handleNone {
 			t.down = false
 			f.releaseHandle(ev.Canceled || ev.Kind == platform.PointerCancel)
+			return true
+		}
+		if t.trackMove != nil || t.trackEnd != nil {
+			canceled := ev.Canceled || ev.Kind == platform.PointerCancel
+			endFn := t.trackEnd
+			was := *t
+			t.down, t.waiting, t.holds, t.lifted, t.selecting, t.swallow = false, false, 0, false, false, false
+			t.trackMove, t.trackEnd = nil, nil
+			f.stopTimers()
+			f.releaseCaught(&was)
+			if endFn != nil {
+				e.handle(func() { endFn(Point{x, y}, canceled) })
+			}
 			return true
 		}
 		if ev.Canceled || ev.Kind == platform.PointerCancel {
@@ -958,6 +1015,9 @@ func (f *fingers) cancel() {
 	f.t = touchPan{}
 	f.tx.caretArmed = false
 	f.stopTimers()
+	if was.trackEnd != nil {
+		f.e.handle(func() { was.trackEnd(Point{was.lx, was.ly}, true) })
+	}
 	if was.edge && f.back != nil {
 		f.back.giveUp()
 	}

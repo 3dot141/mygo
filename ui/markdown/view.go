@@ -1768,6 +1768,7 @@ func (st *viewState) piece(row *pieceRow) {
 // linkOf makes el, words or an object, a link that row says: what a
 // click on it does, its tooltip, and its context menu.
 func (st *viewState) linkOf(el ui.Element, row *pieceRow) {
+	el.Style(style.Pressed(style.Opacity(0.58)))
 	el.OnClick(func() { st.follow(row) })
 	if pv := st.o.Preview; pv != nil {
 		// A tip it leaves empty is the theme's, of its title or address.
