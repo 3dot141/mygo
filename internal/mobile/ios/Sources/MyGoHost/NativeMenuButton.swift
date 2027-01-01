@@ -32,12 +32,14 @@ final class NativeMenuOverlayView: UIView {
         let symbol: String
         let iconPNG: [UInt8]
         let menuRev: Int
+        let longPressOnly: Bool
         let items: [NodeSpec]
     }
 
     private final class TriggerButton: UIButton {
         var isMenuPresenting = false
         var pendingMenu: UIMenu?
+        var onPrimaryTap: (() -> Void)?
 
         override func contextMenuInteraction(
             _ interaction: UIContextMenuInteraction,
@@ -85,6 +87,9 @@ final class NativeMenuOverlayView: UIView {
             let btn = TriggerButton(type: .system)
             btn.showsMenuAsPrimaryAction = true
             btn.changesSelectionAsPrimaryAction = false
+            btn.addAction(UIAction { [weak btn] _ in
+                btn?.onPrimaryTap?()
+            }, for: .touchUpInside)
             self.button = btn
             clip.addSubview(btn)
         }
@@ -159,6 +164,16 @@ final class NativeMenuOverlayView: UIView {
                 entry.label = spec.label
                 entry.iconPNG = spec.iconPNG
                 Self.applyAppearance(entry.button, spec: spec)
+            }
+
+            entry.button.showsMenuAsPrimaryAction = !spec.longPressOnly
+            if spec.longPressOnly {
+                let anchorID = spec.anchorID
+                entry.button.onPrimaryTap = {
+                    Go.send(Event.nativeMenuPicked(id: windowID, anchor: anchorID, item: 0))
+                }
+            } else {
+                entry.button.onPrimaryTap = nil
             }
 
             if entry.menuRev != spec.menuRev || entry.button.menu == nil {
@@ -406,11 +421,13 @@ final class NativeMenuOverlayView: UIView {
                 let symbol = r.string()
                 let iconPNG = r.bytes()
                 let menuRev = r.int()
+                let longPressOnly = r.bool()
                 let items = decodeNodes(&r, limit: buf.count)
                 out.append(AnchorSpec(
                     anchorID: anchorID, frame: frame, clip: clip, covers: covers,
                     radius: radius, appearance: appearance, label: label,
-                    symbol: symbol, iconPNG: iconPNG, menuRev: menuRev, items: items
+                    symbol: symbol, iconPNG: iconPNG, menuRev: menuRev,
+                    longPressOnly: longPressOnly, items: items
                 ))
             }
             return out

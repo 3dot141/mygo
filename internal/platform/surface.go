@@ -222,17 +222,18 @@ type NativeMenuNode struct {
 
 // NativeMenuPlacement describes one native menu button placed over a surface.
 type NativeMenuPlacement struct {
-	AnchorID   int
-	Frame      RectF
-	Clip       RectF
-	Covers     []RectF
-	Radius     float64
-	Appearance NativeMenuAppearance
-	Label      string
-	Symbol     string
-	IconPNG    []byte
-	MenuRev    int
-	Items      []NativeMenuNode
+	AnchorID      int
+	Frame         RectF
+	Clip          RectF
+	Covers        []RectF
+	Radius        float64
+	Appearance    NativeMenuAppearance
+	Label         string
+	Symbol        string
+	IconPNG       []byte
+	MenuRev       int
+	LongPressOnly bool
+	Items         []NativeMenuNode
 }
 
 // NativeMenuSurface is a Surface that mounts native pull-down menu buttons
@@ -911,7 +912,9 @@ type SurfaceEvent struct {
 	Button int
 	Clicks int
 	// DX and DY are scroll distances in DIPs; Precise marks touchpads and
-	// other devices that scroll by pixels rather than by lines. Momentum
+	// other devices that scroll by pixels rather than by lines. For
+	// PointerZoom, DX and DY carry how far the midpoint between the fingers
+	// moved in DIPs since the previous PointerZoom. Momentum
 	// marks scrolling that continues after the fingers leave a touchpad.
 	// Swipe marks a touchpad's scroll that may be a swipe between pages
 	// (macOS): the content then reports whether it took the scroll

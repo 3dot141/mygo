@@ -16,9 +16,10 @@ func TestEncodeNativeMenusRoundTrip(t *testing.T) {
 			Covers:     []platform.RectF{{X: 0, Y: 0, W: 200, H: 844}},
 			Radius:     19,
 			Appearance: platform.NativeMenuGlassCircle,
-			Label:      "显示选项",
-			Symbol:     "ellipsis",
-			MenuRev:    3,
+			Label:         "显示选项",
+			Symbol:        "ellipsis",
+			MenuRev:       3,
+			LongPressOnly: true,
 			Items: []platform.NativeMenuNode{
 				{ID: 1, Kind: platform.NativeMenuAction, Label: "切换到会话列表", Symbol: "list.bullet"},
 				{Kind: platform.NativeMenuSeparator},
@@ -72,6 +73,9 @@ func TestEncodeNativeMenusRoundTrip(t *testing.T) {
 	_ = r.Bytes() // iconPNG
 	if rev := r.Int(); rev != 3 {
 		t.Fatalf("menuRev = %d, want 3", rev)
+	}
+	if !r.Bool() {
+		t.Fatalf("longPressOnly = false, want true")
 	}
 	if n := r.Int(); n != 3 {
 		t.Fatalf("root items = %d, want 3", n)

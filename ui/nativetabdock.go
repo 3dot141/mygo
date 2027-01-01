@@ -135,7 +135,8 @@ type nativeTabDockElem struct {
 
 func (nt *nativeTabDocks) onSelect(anchorID, index int) {
 	if ne := nt.byID[anchorID]; ne != nil && ne.spec.OnSelect != nil {
-		ne.spec.OnSelect(index)
+		nt.e.handle(func() { ne.spec.OnSelect(index) })
+		nt.e.wake()
 	}
 }
 

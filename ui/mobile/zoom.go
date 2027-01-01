@@ -62,11 +62,13 @@ func Zoomable(z *ui.Signal[Zoom], o ZoomOptions, content func()) ui.Element {
 	box.OnPinch(func(p ui.Pinch) {
 		b := box.Bounds()
 		v := within(z.Peek(), size.Peek())
-		// Around the point between the fingers.
+		// Around the point between the fingers, applying midpoint translation
+		// (p.DX, p.DY) so each finger stays anchored to the content under it.
 		k := max(o.Min, min(v.Scale*p.Scale, o.Max)) / v.Scale
 		cx, cy := p.X-b.W/2, p.Y-b.H/2
-		v.X = cx - (cx-v.X)*k
-		v.Y = cy - (cy-v.Y)*k
+		prevX, prevY := cx-p.DX, cy-p.DY
+		v.X = cx - (prevX-v.X)*k
+		v.Y = cy - (prevY-v.Y)*k
 		v.Scale *= k
 		if o.Rotate {
 			v.Rotation += p.Rotation * 180 / 3.14159265

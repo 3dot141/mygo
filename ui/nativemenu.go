@@ -40,11 +40,13 @@ type NativeMenuItem struct {
 
 // NativeMenuSpec configures a native pull-down menu attached to an element.
 type NativeMenuSpec struct {
-	Appearance NativeMenuAppearance
-	Label      string
-	Symbol     string
-	IconPNG    []byte
-	Build      func() []NativeMenuItem
+	Appearance      NativeMenuAppearance
+	Label           string
+	Symbol          string
+	IconPNG         []byte
+	LongPressOnly   bool   // when true, tap invokes OnPrimaryAction and long-press opens the native UIMenu
+	OnPrimaryAction func() // invoked on short tap when LongPressOnly is true
+	Build           func() []NativeMenuItem
 }
 
 // NativeMenuSupported reports whether the current window surface supports
@@ -168,10 +170,21 @@ func (nm *nativeMenus) picked(anchorID, itemID int) {
 	if ne == nil {
 		return
 	}
+	if itemID == 0 {
+		if ne.spec.OnPrimaryAction != nil {
+			nm.e.handle(ne.spec.OnPrimaryAction)
+		}
+		nm.dirty = true
+		if nm.e.alive(ne.id, ne.gen) {
+			nm.e.mark(ne.id, dirtyPaint)
+		}
+		nm.e.wake()
+		return
+	}
 	nm.lastPickedAnchor = anchorID
 	nm.lastPickedAt = time.Now()
 	if fn := ne.actions[itemID]; fn != nil {
-		fn()
+		nm.e.handle(fn)
 	}
 	nm.dirty = true
 	if nm.e.alive(ne.id, ne.gen) {
@@ -238,17 +251,18 @@ func (nm *nativeMenus) place() {
 		}
 
 		list = append(list, platform.NativeMenuPlacement{
-			AnchorID:   ne.anchorID,
-			Frame:      rectF(b),
-			Clip:       rectF(clip),
-			Covers:     covers,
-			Radius:     float64(e.style(ne.id).Radius),
-			Appearance: ne.spec.Appearance,
-			Label:      ne.spec.Label,
-			Symbol:     ne.spec.Symbol,
-			IconPNG:    ne.spec.IconPNG,
-			MenuRev:    ne.menuRev,
-			Items:      ne.lastNodes,
+			AnchorID:      ne.anchorID,
+			Frame:         rectF(b),
+			Clip:          rectF(clip),
+			Covers:        covers,
+			Radius:        float64(e.style(ne.id).Radius),
+			Appearance:    ne.spec.Appearance,
+			Label:         ne.spec.Label,
+			Symbol:        ne.spec.Symbol,
+			IconPNG:       ne.spec.IconPNG,
+			MenuRev:       ne.menuRev,
+			LongPressOnly: ne.spec.LongPressOnly,
+			Items:         ne.lastNodes,
 		})
 	}
 	e.windowNativeMenus(list)
@@ -316,6 +330,7 @@ func sameNativeMenuPlacement(a, b platform.NativeMenuPlacement) bool {
 		a.Label == b.Label &&
 		a.Symbol == b.Symbol &&
 		a.MenuRev == b.MenuRev &&
+		a.LongPressOnly == b.LongPressOnly &&
 		bytes.Equal(a.IconPNG, b.IconPNG) &&
 		slices.Equal(a.Covers, b.Covers)
 }

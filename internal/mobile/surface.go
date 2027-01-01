@@ -42,10 +42,20 @@ type surface struct {
 
 	// The fingers on the screen, by the host's numbers: the first is the
 	// pointer, two pinch.
-	primary   int
-	touching  bool
-	fingers   map[int][2]float64
-	pinchDist float64
+	primary     int
+	touching    bool
+	fingers     map[int][2]float64
+	pinchDist   float64
+	pinchCX     float64
+	pinchCY     float64
+	pinchActive bool
+	// When one finger lifts from a two-finger pinch, arm the remaining finger
+	// to resume single-finger dragging only after it moves past TouchSlop so
+	// normal two-finger release never synthesizes a stray tap.
+	pinchResume   bool
+	pinchResumeID int
+	pinchResumeX  float64
+	pinchResumeY  float64
 	// pinchAngle is the line between two fingers, once pinchTurning.
 	pinchAngle   float64
 	pinchTurning bool
@@ -619,6 +629,7 @@ func encodeNativeMenus(w *wire.Writer, places []platform.NativeMenuPlacement) {
 		w.String(p.Symbol)
 		w.Bytes(p.IconPNG)
 		w.Int(p.MenuRev)
+		w.Bool(p.LongPressOnly)
 		encodeNativeMenuNodes(w, p.Items)
 	}
 }
@@ -662,6 +673,7 @@ func (s *surface) touch(e *wire.TouchEvent) {
 	switch e.Phase {
 	case "down":
 		s.fingers[e.Pointer] = [2]float64{e.X, e.Y}
+		s.pinchResume = false
 		if len(s.fingers) == 4 && s.w.devTools {
 			// Four fingers open the inspector, as F12 does: a phone has no such
 			// key, and the system and games keep fewer fingers to themselves.
@@ -671,6 +683,9 @@ func (s *surface) touch(e *wire.TouchEvent) {
 		}
 		if len(s.fingers) == 2 {
 			s.pinchDist = s.spread()
+			s.pinchCX, s.pinchCY = s.center()
+			s.pinchActive = true
+			s.pinchTurning = false
 			if s.touching {
 				// Pinching, not pressing: the press ends without a click.
 				s.cancel()
@@ -678,6 +693,8 @@ func (s *surface) touch(e *wire.TouchEvent) {
 			return
 		}
 		if len(s.fingers) > 1 {
+			s.pinchActive = false
+			s.pinchDist = 0
 			return
 		}
 		s.primary, s.touching = e.Pointer, true
@@ -696,12 +713,27 @@ func (s *surface) touch(e *wire.TouchEvent) {
 		s.fingers[e.Pointer] = [2]float64{e.X, e.Y}
 		if len(s.fingers) == 2 {
 			d := s.spread()
+			cx, cy := s.center()
 			if s.pinchDist > 0 && d > 0 {
-				cx, cy := s.center()
+				dx, dy := cx-s.pinchCX, cy-s.pinchCY
 				s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: cx, Y: cy, Touch: true, Pointer: platform.PointerTouch, Time: e.Time * 1000})
-				s.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: cx, Y: cy, Scale: d / s.pinchDist, Touch: true})
+				s.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: cx, Y: cy, DX: dx, DY: dy, Scale: d / s.pinchDist, Touch: true})
 			}
 			s.pinchDist = d
+			s.pinchCX, s.pinchCY = cx, cy
+			return
+		}
+		if s.pinchResume && len(s.fingers) == 1 && e.Pointer == s.pinchResumeID {
+			if math.Hypot(e.X-s.pinchResumeX, e.Y-s.pinchResumeY) < platform.TouchSlop {
+				return
+			}
+			s.pinchResume = false
+			s.primary, s.touching = e.Pointer, true
+			s.tapDownX, s.tapDownY, s.tapMoved = s.pinchResumeX, s.pinchResumeY, true
+			s.taps = 0
+			s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: s.pinchResumeX, Y: s.pinchResumeY, Touch: true, Pointer: platform.PointerTouch, Time: e.Time * 1000})
+			s.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: s.pinchResumeX, Y: s.pinchResumeY, Clicks: 0, Touch: true, Pointer: platform.PointerTouch, TouchTime: e.Time, Time: e.Time * 1000})
+			s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: e.X, Y: e.Y, Touch: true, Pointer: platform.PointerTouch, TouchTime: e.Time, Time: e.Time * 1000})
 			return
 		}
 		if s.touching && e.Pointer == s.primary {
@@ -711,11 +743,27 @@ func (s *surface) touch(e *wire.TouchEvent) {
 			s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: e.X, Y: e.Y, Touch: true, Pointer: platform.PointerTouch, TouchTime: e.Time, Time: e.Time * 1000})
 		}
 	case "up", "cancel":
+		wasPinch := s.pinchActive
 		delete(s.fingers, e.Pointer)
+		if e.Pointer == s.pinchResumeID {
+			s.pinchResume = false
+		}
 		if len(s.fingers) < 2 {
 			s.pinchDist = 0
+			s.pinchActive = false
+			s.pinchTurning = false
+			if wasPinch && e.Phase == "up" && len(s.fingers) == 1 {
+				for id, pos := range s.fingers {
+					s.pinchResume = true
+					s.pinchResumeID = id
+					s.pinchResumeX, s.pinchResumeY = pos[0], pos[1]
+				}
+			}
 		} else if len(s.fingers) == 2 {
 			s.pinchDist = s.spread() // from where the two left are now
+			s.pinchCX, s.pinchCY = s.center()
+			s.pinchActive = true
+			s.pinchTurning = false
 		}
 		if !s.touching || e.Pointer != s.primary {
 			return

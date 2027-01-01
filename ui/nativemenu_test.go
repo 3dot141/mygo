@@ -2,6 +2,7 @@ package ui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
@@ -112,5 +113,121 @@ func TestNativeMenuPlacementKeepOpenAndOcclusion(t *testing.T) {
 	p2 := host.placed[len(host.placed)-1][0]
 	if len(p2.Covers) == 0 {
 		t.Fatalf("expected occlusion cover over native menu anchor, got %+v", p2.Covers)
+	}
+}
+
+func TestNativeMenuLongPressOnlyPrimaryActionAndMenuPick(t *testing.T) {
+	ready := NewSignal(false)
+	primaryTaps := 0
+	menuPicks := 0
+
+	tt := NewTester(func() {
+		Box().Style(style.Width(390), style.Height(844)).Children(func() {
+			Show(ready.Get, func() {
+				Box().Style(style.Position(style.Absolute), style.Top(54), style.Left(332), style.Width(38), style.Height(38)).
+					NativeMenu(NativeMenuSpec{
+						Appearance:      NativeMenuOverlay,
+						Label:           "工作区标签页",
+						LongPressOnly:   true,
+						OnPrimaryAction: func() { primaryTaps++ },
+						Build: func() []NativeMenuItem {
+							return []NativeMenuItem{
+								{Label: "新建标签页", Symbol: "plus.square", OnClick: func() { menuPicks++ }},
+							}
+						},
+					})
+			})
+		})
+	}, 390, 844)
+	defer tt.Close()
+
+	host := &fakeNativeMenuHost{testHost: &testHost{}}
+	tt.e.host = host
+	ready.Set(true)
+	tt.Frame()
+
+	if len(host.placed) == 0 || len(host.placed[len(host.placed)-1]) != 1 {
+		t.Fatalf("expected 1 placed native menu anchor, got %+v", host.placed)
+	}
+	p0 := host.placed[len(host.placed)-1][0]
+	if !p0.LongPressOnly {
+		t.Fatalf("expected LongPressOnly=true, got %+v", p0)
+	}
+	if host.handler == nil {
+		t.Fatal("expected native menu handler to be registered")
+	}
+
+	// Short tap arrives as itemID=0 and runs OnPrimaryAction without anchoring an action sheet.
+	host.handler(p0.AnchorID, 0)
+	tt.Frame()
+	if primaryTaps != 1 || menuPicks != 0 {
+		t.Fatalf("after primary tap: primary=%d menu=%d, want 1/0", primaryTaps, menuPicks)
+	}
+	if nm, _ := tt.e.nativeMenus.(*nativeMenus); nm == nil || nm.takeRecentAnchor(time.Second) != 0 {
+		t.Fatalf("primary tap should not record recent menu anchor")
+	}
+
+	// Long-press menu selection runs item OnClick and records anchor for chained action sheets.
+	actionID := p0.Items[0].ID
+	host.handler(p0.AnchorID, actionID)
+	tt.Frame()
+	if primaryTaps != 1 || menuPicks != 1 {
+		t.Fatalf("after menu pick: primary=%d menu=%d, want 1/1", primaryTaps, menuPicks)
+	}
+	if nm, _ := tt.e.nativeMenus.(*nativeMenus); nm == nil || nm.takeRecentAnchor(time.Second) != p0.AnchorID {
+		t.Fatalf("menu pick should record recent menu anchor %d", p0.AnchorID)
+	}
+}
+
+func TestNativeMenuCallbacksEnterWindowContext(t *testing.T) {
+	ready := NewSignal(false)
+	var copied string
+	var primaryCtx, itemCtx *Context
+
+	tt := NewTester(func() {
+		Box().Style(style.Width(390), style.Height(844)).Children(func() {
+			Show(ready.Get, func() {
+				Box().Style(style.Position(style.Absolute), style.Top(54), style.Left(332), style.Width(38), style.Height(38)).
+					NativeMenu(NativeMenuSpec{
+						Appearance:    NativeMenuOverlay,
+						Label:         "更多",
+						LongPressOnly: true,
+						OnPrimaryAction: func() {
+							primaryCtx = Current()
+						},
+						Build: func() []NativeMenuItem {
+							return []NativeMenuItem{
+								{
+									Label: "复制会话 ID",
+									OnClick: func() {
+										itemCtx = Current()
+										itemCtx.WriteClipboard("halo://session/tab_1")
+										copied = "halo://session/tab_1"
+									},
+								},
+							}
+						},
+					})
+			})
+		})
+	}, 390, 844)
+	defer tt.Close()
+
+	host := &fakeNativeMenuHost{testHost: &testHost{}}
+	tt.e.host = host
+	ready.Set(true)
+	tt.Frame()
+
+	p0 := host.placed[len(host.placed)-1][0]
+	host.handler(p0.AnchorID, 0)
+	if primaryCtx != tt.e.ctx {
+		t.Fatalf("OnPrimaryAction ui.Current() = %p, want window ctx %p", primaryCtx, tt.e.ctx)
+	}
+	host.handler(p0.AnchorID, p0.Items[0].ID)
+	if itemCtx != tt.e.ctx {
+		t.Fatalf("menu item OnClick ui.Current() = %p, want window ctx %p", itemCtx, tt.e.ctx)
+	}
+	if copied != "halo://session/tab_1" {
+		t.Fatalf("copied = %q, want halo://session/tab_1", copied)
 	}
 }

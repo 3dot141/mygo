@@ -140,19 +140,22 @@ type nativeQuickInputElem struct {
 
 func (nq *nativeQuickInputs) onSubmit(anchorID int, text string) {
 	if ne := nq.byID[anchorID]; ne != nil && ne.spec.OnSubmit != nil {
-		ne.spec.OnSubmit(text)
+		nq.e.handle(func() { ne.spec.OnSubmit(text) })
+		nq.e.wake()
 	}
 }
 
 func (nq *nativeQuickInputs) onOpen(anchorID int) {
 	if ne := nq.byID[anchorID]; ne != nil && ne.spec.OnOpen != nil {
-		ne.spec.OnOpen()
+		nq.e.handle(ne.spec.OnOpen)
+		nq.e.wake()
 	}
 }
 
 func (nq *nativeQuickInputs) onExpanded(anchorID int, expanded bool) {
 	if ne := nq.byID[anchorID]; ne != nil && ne.spec.OnExpanded != nil {
-		ne.spec.OnExpanded(expanded)
+		nq.e.handle(func() { ne.spec.OnExpanded(expanded) })
+		nq.e.wake()
 	}
 }
 

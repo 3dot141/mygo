@@ -7,6 +7,9 @@ import "github.com/egoist/mygo/internal/platform"
 type Pinch struct {
 	// X and Y are where between the fingers it is, in the element's box.
 	X, Y float32
+	// DX and DY are how far the midpoint between the fingers moved since
+	// the last Pinch, in DIPs in the element's unposed coordinate space.
+	DX, DY float32
 	// Scale is how much larger the fingers made it since the last Pinch:
 	// above 1 apart, below together. Rotation is how far they turned it
 	// since, in radians clockwise, where the system tells.
@@ -30,8 +33,8 @@ func (el Element) OnPinch(fn func(Pinch)) Element {
 
 // pinch hands a pinch to the innermost element hearing pinches.
 func (e *engine) pinch(ev platform.SurfaceEvent) bool {
-	if (ev.Scale == 1 || ev.Scale == 0) && ev.Rotation == 0 {
-		// One that zooms and turns by nothing, as a touchpad tells a
+	if (ev.Scale == 1 || ev.Scale == 0) && ev.Rotation == 0 && ev.DX == 0 && ev.DY == 0 {
+		// One that zooms, pans and turns by nothing, as a touchpad tells a
 		// magnification of 0.
 		return false
 	}
@@ -45,7 +48,12 @@ func (e *engine) pinch(ev platform.SurfaceEvent) bool {
 		}
 		r := e.absRect(id)
 		at := e.unpose(id, p)
-		pn := Pinch{X: at.X - r.X, Y: at.Y - r.Y, Scale: float32(ev.Scale), Rotation: float32(ev.Rotation)}
+		var dx, dy float32
+		if ev.DX != 0 || ev.DY != 0 {
+			prevAt := e.unpose(id, Point{p.X - float32(ev.DX), p.Y - float32(ev.DY)})
+			dx, dy = at.X-prevAt.X, at.Y-prevAt.Y
+		}
+		pn := Pinch{X: at.X - r.X, Y: at.Y - r.Y, DX: dx, DY: dy, Scale: float32(ev.Scale), Rotation: float32(ev.Rotation)}
 		if pn.Scale == 0 {
 			pn.Scale = 1
 		}
@@ -59,4 +67,9 @@ func (e *engine) pinch(ev platform.SurfaceEvent) bool {
 // Pinch pinches by scale at p, as two fingers or a touchpad do.
 func (t *Tester) Pinch(p Point, scale float32) {
 	t.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: float64(p.X), Y: float64(p.Y), Scale: float64(scale)})
+}
+
+// PinchPan pinches by scale at p while translating the two-finger midpoint by (dx, dy).
+func (t *Tester) PinchPan(p Point, dx, dy, scale float32) {
+	t.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: float64(p.X), Y: float64(p.Y), DX: float64(dx), DY: float64(dy), Scale: float64(scale), Touch: true})
 }
