@@ -238,3 +238,92 @@ func TestBlockKeptAsOthersChange(t *testing.T) {
 		t.Errorf("asked %d times for two blocks that stay", asked)
 	}
 }
+
+// TestStreamListItemGrownWhileDeferredDoesNotOverlap verifies that a Markdown
+// list item laid out at 1 line, scrolled out of view (deferred), and then
+// streamed to multiple lines updates its Row height so the following bullet
+// never overlaps it when scrolled back into view.
+func TestStreamListItemGrownWhileDeferredDoesNotOverlap(t *testing.T) {
+	bullet0 := "- " + strings.Repeat("这是第一条很长的列表项，用来把后面的列表项推到视口之外触发延迟布局。", 24)
+	bullet1Short := "\n- 等主线这轮测试跑完后"
+	bullet1Mid := "\n- 等主线这轮测试跑完后，直接"
+	bullet2Full := "\n- 如果还要直接升级 `reflect` skill 本身，也可以等主线收尾后单独改它的复盘提取维度与分流策略。"
+
+	cases := []struct {
+		name        string
+		bullet1Full string
+		want1       string
+		finish      bool
+	}{
+		{
+			name:        "plain-streaming",
+			bullet1Full: "\n- 等主线这轮测试跑完后，直接跑一次复盘流程，把禁止错位绕检原则和报错文案收尾落盘，确保多行换行后不与下一条重叠。",
+			want1:       "等主线这轮测试跑完后，直接跑一次复盘流程，把禁止错位绕检原则和报错文案收尾落盘，确保多行换行后不与下一条重叠。",
+			finish:      false,
+		},
+		{
+			name:        "codelink-settled",
+			bullet1Full: "\n- 等主线这轮测试跑完后，直接跑一次 `/reflect`，把「禁止错位绕检」原则和 `design_guard_ast_test.go` 报错文案收尾落盘。",
+			want1:       "等主线这轮测试跑完后，直接跑一次 /reflect，把「禁止错位绕检」原则和 design_guard_ast_test.go 报错文案收尾落盘。",
+			finish:      true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := ui.NewSignal(bullet0 + bullet1Short + bullet2Full)
+			done := ui.NewSignal(false)
+			scroll := ui.NewScrollState()
+			opts := &Options{
+				PreserveLineBreaks: true,
+				ShareSelection:     true,
+				Reveal:             &Reveal{Unit: AtOnce, Fade: -1},
+				CodeLink: func(code string) (string, bool) {
+					if strings.HasPrefix(code, "/") || strings.HasSuffix(code, ".go") {
+						return code, true
+					}
+					return "", false
+				},
+			}
+
+			tt := ui.NewTester(func() {
+				ui.ScrollView().TrackScroll(scroll).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Padding(10, 16, 20, 16)).Children(func() {
+						Stream(src, done, opts)
+					})
+				})
+			}, 390, 400)
+			defer tt.Close()
+
+			// Lay out bullet 1 on-screen at 1 line.
+			scroll.ScrollTo(0, 5000)
+			tt.Frame()
+
+			// Scroll away and mutate bullet 1 once (still 1 line -> list item Row becomes deferred).
+			scroll.ScrollTo(0, 0)
+			tt.Frame()
+			src.Set(bullet0 + bullet1Mid + bullet2Full)
+			tt.Frame()
+
+			// Grow bullet 1 across multiple lines while still deferred.
+			src.Set(bullet0 + tc.bullet1Full + bullet2Full)
+			if tc.finish {
+				done.Set(true)
+			}
+			tt.Frame()
+
+			// Scroll back to the bottom and verify bullet 2 starts below bullet 1.
+			scroll.ScrollTo(0, 5000)
+			tt.Frame()
+
+			b1, ok1 := tt.Find(tc.want1)
+			b2, ok2 := tt.Find("如果还要直接升级 reflect skill 本身，也可以等主线收尾后单独改它的复盘提取维度与分流策略。")
+			if !ok1 || !ok2 {
+				t.Fatalf("missing list bullets after scroll: ok1=%v ok2=%v", ok1, ok2)
+			}
+			if b2.Y < b1.Y+b1.H-0.5 {
+				t.Fatalf("bullet 2 overlaps bullet 1: b1=%+v (bottom %.1f) b2=%+v (top %.1f)", b1, b1.Y+b1.H, b2, b2.Y)
+			}
+		})
+	}
+}

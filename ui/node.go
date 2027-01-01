@@ -1025,16 +1025,7 @@ func (e *engine) mark(id nodeID, bits uint32) {
 			}
 			lay = 0
 			up &^= dirtyLayout << 16
-			for q := n.parent; q != 0; q = e.nodes[q].parent {
-				qn := &e.nodes[q]
-				if qn.ipass == 0 && qn.hpass == 0 {
-					break
-				}
-				qn.ipass, qn.hpass, qn.hConst = 0, 0, false
-				if e.altHeight != nil {
-					delete(e.altHeight, q)
-				}
-			}
+			e.clearAncestorMeasures(n.parent)
 			if up == 0 {
 				return
 			}
@@ -1076,16 +1067,7 @@ func (e *engine) mark(id nodeID, bits uint32) {
 			if e.altHeight != nil {
 				delete(e.altHeight, p)
 			}
-			for q := pn.parent; q != 0; q = e.nodes[q].parent {
-				qn := &e.nodes[q]
-				if qn.ipass == 0 && qn.hpass == 0 {
-					break
-				}
-				qn.ipass, qn.hpass, qn.hConst = 0, 0, false
-				if e.altHeight != nil {
-					delete(e.altHeight, q)
-				}
-			}
+			e.clearAncestorMeasures(pn.parent)
 			lay = 0
 			up &^= dirtyLayout << 16
 			if up == 0 {
@@ -1115,20 +1097,12 @@ func (e *engine) mark(id nodeID, bits uint32) {
 		// so its bits tell nothing of what is marked above.
 		if pn.dirty&up == up && (lay == 0 || pn.dirtyKid == child || pn.dirtyKid >= dirtyKidSome) && pn.kind != kindGroup && pn.laid && !pn.deferred {
 			if lay != 0 {
-				for q := pn.parent; q != 0; q = e.nodes[q].parent {
-					qn := &e.nodes[q]
-					if qn.ipass == 0 && qn.hpass == 0 {
-						break
-					}
-					qn.ipass, qn.hpass, qn.hConst = 0, 0, false
-					if e.altHeight != nil {
-						delete(e.altHeight, q)
-					}
-				}
+				e.clearAncestorMeasures(pn.parent)
 				// Layout deferred a box around p with the bits marked
 				// in it, and arranged what holds the box, which forgot
 				// them: what holds the box must measure it again.
 				if d := e.deferredAround(p); d != 0 {
+					e.nodes[d].dirty |= up
 					p, child = d, d
 					continue
 				}
@@ -1139,6 +1113,23 @@ func (e *engine) mark(id nodeID, bits uint32) {
 		child = p
 	}
 	e.wake()
+}
+
+// clearAncestorMeasures clears cached intrinsic and natural-height measurements
+// from id up to the root. It does not stop at nodes with ipass == 0 && hpass == 0,
+// because intermediate kindGroup nodes (For, Show, Dynamic) and fixed-size boxes
+// never carry cached measurements even when ancestors above them do.
+func (e *engine) clearAncestorMeasures(id nodeID) {
+	hasAlt := e.altHeight != nil
+	for q := id; q != 0; q = e.nodes[q].parent {
+		qn := &e.nodes[q]
+		if qn.ipass != 0 || qn.hpass != 0 {
+			qn.ipass, qn.hpass, qn.hConst = 0, 0, false
+			if hasAlt {
+				delete(e.altHeight, q)
+			}
+		}
+	}
 }
 
 // deferredAround returns the deferred box that holds id within the chain

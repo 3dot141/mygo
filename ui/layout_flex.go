@@ -917,6 +917,10 @@ func (e *engine) tryFastArrange(id nodeID, w, h float32, needSameHeight bool, de
 				var sameH bool
 				if !mainFixed && cn.hpass != 0 && cn.hpass != e.pass && cn.hw == cn.w {
 					oldH := cn.hh
+					cn.hpass, cn.hConst = 0, false
+					if e.altHeight != nil {
+						delete(e.altHeight, c)
+					}
 					sameH = e.naturalHeight(c, cs, cn.w, ch) == oldH
 				} else if cm := e.meta(c); ch >= inf && cm.flags&(lmFixedH|lmPctH|lmHasMinMaxH|lmHasBasis|lmHasAspect|lmHasGrow|lmYieldGrow) == 0 {
 					// Down a column that scrolls, nothing grows or shrinks:
@@ -1730,17 +1734,19 @@ func (e *engine) realize(id nodeID) {
 	if n.flags&flagOverflows != 0 {
 		e.overflowUp(id)
 	}
-	if n.hpass == 0 {
-		n.hpass = hpass
-		n.hConst = hConst
-	}
-	if hasAlt {
-		if _, exists := e.altHeight[id]; !exists {
-			e.altHeight[id] = ah
+	if !layoutDirty(n) {
+		if n.hpass == 0 {
+			n.hpass = hpass
+			n.hConst = hConst
 		}
-	}
-	if n.ipass == 0 {
-		n.ipass = ipass
+		if hasAlt {
+			if _, exists := e.altHeight[id]; !exists {
+				e.altHeight[id] = ah
+			}
+		}
+		if n.ipass == 0 {
+			n.ipass = ipass
+		}
 	}
 }
 

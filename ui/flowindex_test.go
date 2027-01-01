@@ -426,3 +426,76 @@ func TestColumnInScrollViewDefersRowsOutOfView(t *testing.T) {
 		tt.Close()
 	}
 }
+
+// TestDeferredBoxWithGroupAncestorsRemeasuresOnRepeatedMutation verifies that
+// when a laid-out inner box sits under an intermediate kindGroup (For/Show)
+// inside a deferred outer Row (as in a Markdown list item), mutating text
+// repeatedly while off-screen clears the deferred outer Row's cached height so
+// the next sibling is pushed down instead of overlapping wrapped lines.
+func TestDeferredBoxWithGroupAncestorsRemeasuresOnRepeatedMutation(t *testing.T) {
+	const (
+		short1 = "Short line"
+		short2 = "Short line!"
+		long3  = "A much longer paragraph that wraps across multiple lines inside the deferred list row so its height grows well past one line."
+	)
+	for _, bottomInset := range []float64{0, 34} {
+		value := NewSignal(short1)
+		items := NewSignalFunc([]int{0}, nil)
+		var scroll, outerRow, itemText, nextRow Element
+		tt := NewTester(func() {
+			scroll = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill))
+			scroll.Children(func() {
+				Column().Style(style.Width(style.Fill)).Children(func() {
+					Box().Style(style.Height(1000))
+					outerRow = Row().Style(style.Align(style.Start)).Children(func() {
+						Box().Style(style.Width(24), style.Height(20), style.NoShrink(true))
+						Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+							For(items, func(v int) int { return v }, func(int) {
+								Column().Children(func() {
+									itemText = Text(value.Get)
+								})
+							})
+						})
+					})
+					nextRow = Text("following sibling")
+				})
+			})
+		}, 320, 400)
+		if bottomInset > 0 {
+			tt.e.insets.Bottom = bottomInset
+		}
+		tt.Frame()
+
+		// Step 1: Scroll to bottom so outerRow and its inner block are laid out on-screen.
+		scroll.ScrollTo(0, 2000)
+		tt.Frame()
+
+		// Step 2: Scroll back to top, then mutate once while off-screen (still 1 line -> outerRow deferred).
+		scroll.ScrollTo(0, 0)
+		tt.Frame()
+		value.Set(short2)
+		tt.Frame()
+		if !tt.e.n(outerRow.node()).deferred {
+			tt.Close()
+			t.Fatalf("inset=%v: outerRow was not deferred out of view", bottomInset)
+		}
+
+		// Step 3: Grow to multiple lines while outerRow is still deferred and inner block already has dirtyLayout<<16.
+		value.Set(long3)
+		tt.Frame()
+
+		// Step 4: Scroll back into view and verify no overlap with following sibling.
+		scroll.ScrollTo(0, 2000)
+		tt.Frame()
+		tb := itemText.Bounds()
+		rb := outerRow.Bounds()
+		nb := nextRow.Bounds()
+		tt.Close()
+		if rb.H < tb.H-0.5 {
+			t.Errorf("inset=%v: outerRow height %.1f < wrapped text height %.1f", bottomInset, rb.H, tb.H)
+		}
+		if nb.Y < tb.Y+tb.H-0.5 {
+			t.Errorf("inset=%v: following sibling Y=%.1f overlaps wrapped text bottom %.1f (outerRow=%+v, text=%+v)", bottomInset, nb.Y, tb.Y+tb.H, rb, tb)
+		}
+	}
+}
