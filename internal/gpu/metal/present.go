@@ -171,9 +171,35 @@ type pendingFrame struct {
 	cb id
 	// size and clear are the scene's, and whole tells that its effects
 	// read their backdrops, which drawing in part would add to the area
-	// drawn: it is drawn whole.
+	// drawn: it is drawn whole. heavy marks a frame that baked offscreen
+	// canvases or reconfigured the layer.
 	size  scene.Scene
 	whole bool
+	heavy bool
+}
+
+// PendingPresent reports whether a frame is currently stashed awaiting its
+// prefetched drawable and has not yet been committed for presentation.
+func (r *Renderer) PendingPresent() bool { return r.pending.cb != 0 }
+
+// SetOnPresent registers fn to run on the main thread right after a stashed
+// frame commits its drawable for presentation.
+func (r *Renderer) SetOnPresent(fn func()) { r.onPresent = fn }
+
+// SyncBeforeOverlay waits once for the last async-committed heavy frame
+// (offscreen slide/effect canvases or layer reconfiguration) to finish on the
+// GPU before native UIKit overlays commit changes over it. Lightweight frames
+// (such as steady 120Hz slide compositing with frozen layers) return
+// immediately with zero stall.
+func (r *Renderer) SyncBeforeOverlay() {
+	if r.pending.cb != 0 || !r.lastHeavy {
+		return
+	}
+	r.lastHeavy = false
+	if r.inflight[r.inUse] == 0 {
+		return
+	}
+	pool(func() { r.waitSlot(r.inUse) })
 }
 
 // SetPost gives the renderer post, which runs a function on the main
@@ -211,7 +237,7 @@ func (r *Renderer) layerChanges(s *scene.Scene, scale float64, opaque bool) bool
 
 // stash builds the frame s, which changed damage since the last one, to
 // draw once its drawable comes (finishPending).
-func (r *Renderer) stash(s *scene.Scene, damage []image.Rectangle, known bool) error {
+func (r *Renderer) stash(s *scene.Scene, damage []image.Rectangle, known, heavy bool) error {
 	cb, _, err := r.prepare(s)
 	if err != nil {
 		r.forgetFrames()
@@ -222,7 +248,7 @@ func (r *Renderer) stash(s *scene.Scene, damage []image.Rectangle, known bool) e
 	if !noPartial {
 		r.ages.Add(damage, !known)
 	}
-	r.pending = pendingFrame{cb: send(cb, "retain"), whole: len(s.Effects) > 0}
+	r.pending = pendingFrame{cb: send(cb, "retain"), whole: len(s.Effects) > 0, heavy: heavy}
 	r.pending.size.Width, r.pending.size.Height, r.pending.size.Clear = s.Width, s.Height, s.Clear
 	r.diff.Remember(s)
 	r.pipelines.Remember()
@@ -247,6 +273,10 @@ func (r *Renderer) finishPending(prefetch bool) error {
 		send(p.cb, "commit")
 		r.track(p.cb)
 		release(&p.cb)
+		r.lastHeavy = false
+		if r.onPresent != nil {
+			r.onPresent()
+		}
 		return nil
 	}
 	tex := send(drawable, "texture")
@@ -266,9 +296,13 @@ func (r *Renderer) finishPending(prefetch bool) error {
 	}
 	r.track(p.cb)
 	release(&p.cb)
+	r.lastHeavy = p.heavy
 	r.lastRender = time.Now()
 	r.armTrim()
 	r.sweepIfDue()
+	if r.onPresent != nil {
+		r.onPresent()
+	}
 	return nil
 }
 
@@ -284,7 +318,11 @@ func (r *Renderer) dropPending() {
 	r.track(r.pending.cb)
 	release(&r.pending.cb)
 	r.pending = pendingFrame{}
+	r.lastHeavy = false
 	r.wakeContent()
+	if r.onPresent != nil {
+		r.onPresent()
+	}
 }
 
 // wakeContent runs what Ready was given while a frame was pending.

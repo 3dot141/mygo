@@ -236,3 +236,83 @@ func (e *engine) over(id nodeID, clip Rect, fn func(c nodeID, clip Rect)) {
 		walk(e.layers[i].root, window)
 	}
 }
+
+// nativeOverlayBox returns id's screen-space frame, ancestor-and-window clip,
+// and screen-space occlusion rectangles for native platform overlays
+// (NativeMenu, NativeTabDock, NativeQuickInput). Returning ok=false means the
+// anchor is currently clipped completely outside its clip or the window.
+func (e *engine) nativeOverlayBox(id nodeID) (frame, clip Rect, covers []platform.RectF, ok bool) {
+	frame = e.shownBox(id)
+	clip = e.shownClip(id).Intersect(frame)
+	if frame.Empty() || clip.Empty() {
+		return Rect{}, Rect{}, nil, false
+	}
+	covers = e.shownCovers(id, clip)
+	return frame, clip, covers, true
+}
+
+// opaqueOverlayCover reports whether c is an opaque painted surface above an
+// anchor (such as a sliding Router page or opaque sheet) that visually covers
+// native overlays beneath it even when c itself takes no pointer input.
+func (e *engine) opaqueOverlayCover(c nodeID) bool {
+	if e.n(c).kind == kindGroup {
+		return false
+	}
+	if e.theme.Resolve(e.paintStyle(c).Background).A < 255 {
+		return false
+	}
+	for a := c; a != 0; a = e.n(a).parent {
+		if e.n(a).kind == kindGroup {
+			continue
+		}
+		if o, ok := e.paintStyle(a).Opacity.Value(); ok && o < 0.5 {
+			return false
+		}
+		if e.n(a).lifted {
+			break
+		}
+	}
+	return true
+}
+
+// shownCovers returns the screen-space rectangles of nodes and layers painted
+// above id that occlude clip. Unlike covers (which works in layout coordinates
+// for stationary web views), shownCovers evaluates each covering node's own
+// animated pose (shownBox / shownClip) so sliding Router pages and sheets
+// occlude underlying native overlays accurately frame by frame.
+func (e *engine) shownCovers(id nodeID, clip Rect) []platform.RectF {
+	var out []platform.RectF
+	add := func(r Rect) {
+		if r.Empty() {
+			return
+		}
+		f := rectF(r)
+		for _, o := range out {
+			if f.X >= o.X && f.Y >= o.Y && f.X+f.W <= o.X+o.W && f.Y+f.H <= o.Y+o.H {
+				return
+			}
+		}
+		out = append(out, f)
+	}
+	window := Rect{0, 0, e.width, e.height}
+	e.over(id, window, func(c nodeID, _ Rect) {
+		if !e.takesPointer(c) && (e.within(c, id) || !e.opaqueOverlayCover(c)) {
+			return
+		}
+		add(e.shownBox(c).Intersect(e.shownClip(c)).Intersect(clip))
+	})
+	for i := e.rootIndex(e.topOf(id)); i < len(e.layers); i++ {
+		l := e.layers[i]
+		var r Rect
+		switch {
+		case l.flags&layerNoInput != 0:
+			continue
+		case l.flags&layerModal != 0:
+			r = clip
+		case l.panel != 0 && e.shown(l.panel):
+			r = e.shownBox(l.panel).Intersect(e.shownClip(l.panel)).Intersect(clip)
+		}
+		add(r)
+	}
+	return out
+}

@@ -110,6 +110,16 @@ type trimRenderer interface {
 	Trim()
 }
 
+// overlaySyncRenderer is a GPU renderer whose Render may stash a frame until
+// its drawable arrives or commit heavy offscreen-canvas work asynchronously
+// (Metal on iOS). Holding or syncing native UIKit overlay placement against it
+// prevents native chrome from disappearing 1–3 VSyncs ahead of Frame 1.
+type overlaySyncRenderer interface {
+	PendingPresent() bool
+	SetOnPresent(fn func())
+	SyncBeforeOverlay()
+}
+
 // enableAccessibility, where the platform has it, links the bridge of its
 // surfaces to assistive technology, which apps without native UI do not
 // carry: Linux's desktops set it (access_linux.go).
@@ -386,6 +396,14 @@ type windowHost struct {
 	shapingRest     bool
 	atlasRetry      bool
 	atlasRetryFrame uint64
+	// Native overlay placements buffered while a GPU frame is stashed waiting
+	// for its drawable (overlaySyncRenderer.PendingPresent).
+	pendingMenus      []platform.NativeMenuPlacement
+	hasPendingMenus   bool
+	pendingTabDocks   []platform.NativeTabDockPlacement
+	hasPendingTabDock bool
+	pendingQuickIn    []platform.NativeQuickInputPlacement
+	hasPendingQuickIn bool
 }
 
 // frameIdle is how long after the last frame the host frees the frame
@@ -950,6 +968,7 @@ func (h *windowHost) present(s *scene.Scene) {
 		if d, ok := h.gpu.(deferringRenderer); ok {
 			h.deferred = d.Deferred()
 		}
+		h.flushNativeOverlays()
 		return
 	}
 	// Moving layers on whole pixels: copied, not resampled, every frame.
@@ -962,6 +981,7 @@ func (h *windowHost) present(s *scene.Scene) {
 		h.conn.Surface.PresentPixels(m.Pix, m.Stride, m.W, m.H)
 	}
 	h.refreshPresented()
+	h.flushNativeOverlays()
 }
 
 // skipped paces the frame following one that changed nothing and so
@@ -1158,6 +1178,44 @@ func (h *windowHost) makeGPU() {
 	h.tellOccluded()
 	if p, ok := r.(interface{ SetPost(func(func())) }); ok && h.conn.Post != nil {
 		p.SetPost(h.conn.Post)
+	}
+	if o, ok := r.(overlaySyncRenderer); ok {
+		o.SetOnPresent(h.flushNativeOverlays)
+	}
+}
+
+// flushNativeOverlays delivers native overlay updates buffered while the GPU
+// renderer had a stashed frame awaiting its drawable.
+func (h *windowHost) flushNativeOverlays() {
+	if h.detached || (!h.hasPendingMenus && !h.hasPendingTabDock && !h.hasPendingQuickIn) {
+		return
+	}
+	if r, ok := h.gpu.(overlaySyncRenderer); ok {
+		if r.PendingPresent() {
+			return
+		}
+		r.SyncBeforeOverlay()
+	}
+	if h.hasPendingMenus {
+		places := h.pendingMenus
+		h.pendingMenus, h.hasPendingMenus = nil, false
+		if s, ok := h.conn.Surface.(platform.NativeMenuSurface); ok {
+			s.PlaceNativeMenus(places)
+		}
+	}
+	if h.hasPendingTabDock {
+		places := h.pendingTabDocks
+		h.pendingTabDocks, h.hasPendingTabDock = nil, false
+		if s, ok := h.conn.Surface.(platform.NativeTabDockSurface); ok {
+			s.PlaceNativeTabDocks(places)
+		}
+	}
+	if h.hasPendingQuickIn {
+		places := h.pendingQuickIn
+		h.pendingQuickIn, h.hasPendingQuickIn = nil, false
+		if s, ok := h.conn.Surface.(platform.NativeQuickInputSurface); ok {
+			s.PlaceNativeQuickInputs(places)
+		}
 	}
 }
 

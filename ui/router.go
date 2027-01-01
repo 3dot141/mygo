@@ -1429,7 +1429,7 @@ func (v *routeView) transition(old, pg *routePage, from, to string, swiped, rawV
 		// rounded clip masks inside are not re-rasterized every frame.
 		upper, lower, at := v.slide()
 		e.setSlideLayer(old.frame.id, true, true)
-		e.setSlideLayer(pg.frame.id, true, false)
+		e.setSlideLayer(pg.frame.id, true, true)
 		// How far the page in front and the one under it go, in percent
 		// of their width; out of sight, the one in front fades.
 		far, under, out := float32(100), float32(-30), func(s cstyle) cstyle { return s }

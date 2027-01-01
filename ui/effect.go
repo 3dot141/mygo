@@ -505,8 +505,8 @@ func (e *engine) layer(id nodeID) *effectState {
 
 // setSlideLayer keeps id in a temporary GPU layer while a router slide
 // translates it, dropping the layer when on is false. When freeze is true
-// (an outgoing inert page), child repaints do not re-render the snapshot
-// while the slide runs.
+// (a sliding page), child repaints do not re-render the snapshot while the
+// slide runs; clearTransition drops the layer and repaints fresh once settled.
 func (e *engine) setSlideLayer(id nodeID, on, freeze bool) {
 	if id == 0 {
 		return

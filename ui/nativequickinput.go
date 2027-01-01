@@ -98,6 +98,15 @@ func (h *windowHost) nativeQuickInputSupported() bool {
 }
 
 func (h *windowHost) placeNativeQuickInputs(places []platform.NativeQuickInputPlacement) {
+	if r, ok := h.gpu.(overlaySyncRenderer); ok {
+		if r.PendingPresent() {
+			h.pendingQuickIn = append([]platform.NativeQuickInputPlacement(nil), places...)
+			h.hasPendingQuickIn = true
+			return
+		}
+		r.SyncBeforeOverlay()
+	}
+	h.pendingQuickIn, h.hasPendingQuickIn = nil, false
 	if s, ok := h.conn.Surface.(platform.NativeQuickInputSurface); ok {
 		s.PlaceNativeQuickInputs(places)
 	}
@@ -169,21 +178,10 @@ func (nq *nativeQuickInputs) place() {
 		if !e.alive(ne.id, ne.gen) || !e.shown(ne.id) || !e.n(ne.id).painted || e.isInert(ne.id) {
 			continue
 		}
-		b := e.absRect(ne.id)
-		clip := e.clipOf(ne.id).Intersect(b)
-		if b.Empty() || clip.Empty() {
+		b, clip, covers, ok := e.nativeOverlayBox(ne.id)
+		if !ok {
 			continue
 		}
-		posed := func(r Rect) Rect { return r }
-		if lb, sb := e.absRect(ne.id), e.shownBox(ne.id); lb != sb && lb.W > 0 && lb.H > 0 {
-			sx, sy := sb.W/lb.W, sb.H/lb.H
-			posed = func(r Rect) Rect { return Rect{sb.X + (r.X-lb.X)*sx, sb.Y + (r.Y-lb.Y)*sy, r.W * sx, r.H * sy} }
-		}
-		covers := e.covers(ne.id, clip)
-		for i, c := range covers {
-			covers[i] = rectF(posed(Rect{float32(c.X), float32(c.Y), float32(c.W), float32(c.H)}))
-		}
-		b, clip = posed(b), posed(clip)
 		ph := ""
 		if ne.spec.Placeholder != nil {
 			ph = ne.spec.Placeholder()

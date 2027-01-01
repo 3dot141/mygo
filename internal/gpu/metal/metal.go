@@ -511,7 +511,13 @@ type Renderer struct {
 	// Command buffers retain every resource used by their frame slot.
 	inflight    [ringSize]id
 	slot, inUse int
-	err         error
+	// lastHeavy is true when the last async-committed frame rendered offscreen
+	// canvases or reconfigured the layer, so native UIKit overlay updates wait
+	// once for it rather than landing ahead of Frame 1. onPresent runs on the
+	// main thread after finishPending commits a stashed frame.
+	lastHeavy bool
+	onPresent func()
+	err       error
 	// timeout tells that err is a frame the GPU did not finish in time:
 	// the device is still there, but it cannot draw now.
 	timeout bool
@@ -2029,12 +2035,13 @@ func (r *Renderer) render(s *scene.Scene) error {
 	damage, known := r.diff.Diff(s)
 	if known && len(damage) == 0 && !sync {
 		r.redrew = redrewNothing
+		r.lastHeavy = false
 		return nil
 	}
 	if !sync && r.fetched != nil && !r.pre.ready(r.fetched) {
 		// The next drawable is being fetched: the frame is built now and
 		// drawn into it once the presenter has it.
-		return r.stash(s, damage, known)
+		return r.stash(s, damage, known, len(s.Canvases) > 0 || changed)
 	}
 	var drawable id
 	cb, err := r.drawFrame(s, damage, known, func() id {
@@ -2065,15 +2072,18 @@ func (r *Renderer) render(s *scene.Scene) error {
 		// drawn.
 		send(cb, "commit")
 		r.track(cb)
+		r.lastHeavy = false
 		return nil
 	}
 	if sync {
 		send(cb, "commit")
 		send(cb, "waitUntilScheduled")
 		send(drawable, "present")
+		r.lastHeavy = false
 	} else {
 		send(cb, "presentDrawable:", drawable)
 		send(cb, "commit")
+		r.lastHeavy = len(s.Canvases) > 0 || changed
 		// The next frame's drawable, while this one is shown.
 		r.pre.start(r.layer)
 	}

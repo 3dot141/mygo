@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -690,5 +691,87 @@ func TestRouterPushSlowFirstFramePreservesSmoothSlide(t *testing.T) {
 	}
 	if xf := shownX(tt, "page /b"); xf != 0 {
 		t.Fatalf("settled /b should rest at x=0, got x=%.1f", xf)
+	}
+}
+
+// TestRouterPageSlideFreezesIncomingLayerAndRepaintsOnSettle verifies that
+// Router.Push and Router.Back freeze the incoming page's slide layer (matching
+// interactive swipe-back) so live signal updates / streaming repaints inside
+// the incoming page do not re-bake its full-screen offscreen layer mid-slide,
+// and that the latest live state paints fresh as soon as the slide settles.
+func TestRouterPageSlideFreezesIncomingLayerAndRepaintsOnSettle(t *testing.T) {
+	r := NewRouter("/a")
+	r.Transition = PageSlide
+	r.Animation = &Animation{
+		Spring: SpringOptions{Duration: 340 * time.Millisecond, Bounce: 0, Precision: 0.08},
+	}
+
+	tickA := NewSignal(0)
+	tickB := NewSignal(0)
+	tt := NewTester(func() {
+		Box().Style(fillStyle).Children(func() {
+			r.View(func(rt *Route) {
+				Box().Style(fillStyle, style.Background(style.Hex("#ffffff"))).Children(func() {
+					if rt.Path() == "/a" {
+						Text(func() string { return fmt.Sprintf("a-%d", tickA.Get()) })
+					} else {
+						Text(func() string { return fmt.Sprintf("b-%d", tickB.Get()) })
+					}
+				})
+			})
+		})
+	}, 400, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	// Push /b: Frame 1 bakes both slide layers once.
+	r.Push("/b")
+	tt.Frame()
+	if !r.Transitioning() {
+		t.Fatal("expected /b push to be transitioning after Frame 1")
+	}
+
+	layersBefore := tt.Stats().Layers
+	for i := 1; i <= 10; i++ {
+		tickB.Set(i)
+		tt.now = tt.now.Add(16 * time.Millisecond)
+		tt.Frame()
+	}
+	if !r.Transitioning() {
+		t.Fatal("expected /b push to still be mid-slide after 160ms")
+	}
+	if delta := tt.Stats().Layers - layersBefore; delta != 0 {
+		t.Fatalf("incoming /b re-baked slide layer %d times mid-slide (want 0)", delta)
+	}
+
+	// Settle -> slide layer drops and /b paints the latest live value ("b-10").
+	tt.Advance(time.Second)
+	tt.Frame()
+	if r.Transitioning() {
+		t.Fatal("expected /b push to settle after 1s")
+	}
+	if !tt.HasText("b-10") {
+		t.Fatal("expected settled /b to show updated live text b-10")
+	}
+
+	// Back to /a: Frame 1 bakes slide layers once; live updates in /a incur 0 mid-slide re-bakes.
+	r.Back()
+	tt.Frame()
+	layersBefore = tt.Stats().Layers
+	for i := 1; i <= 10; i++ {
+		tickA.Set(i)
+		tt.now = tt.now.Add(16 * time.Millisecond)
+		tt.Frame()
+	}
+	if delta := tt.Stats().Layers - layersBefore; delta != 0 {
+		t.Fatalf("incoming /a re-baked slide layer %d times mid-slide on Back (want 0)", delta)
+	}
+	tt.Advance(time.Second)
+	tt.Frame()
+	if r.Transitioning() {
+		t.Fatal("expected /a back to settle after 1s")
+	}
+	if !tt.HasText("a-10") {
+		t.Fatal("expected settled /a to show updated live text a-10")
 	}
 }

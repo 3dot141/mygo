@@ -97,6 +97,15 @@ func (h *windowHost) nativeTabDockSupported() bool {
 }
 
 func (h *windowHost) placeNativeTabDocks(places []platform.NativeTabDockPlacement) {
+	if r, ok := h.gpu.(overlaySyncRenderer); ok {
+		if r.PendingPresent() {
+			h.pendingTabDocks = append([]platform.NativeTabDockPlacement(nil), places...)
+			h.hasPendingTabDock = true
+			return
+		}
+		r.SyncBeforeOverlay()
+	}
+	h.pendingTabDocks, h.hasPendingTabDock = nil, false
 	if s, ok := h.conn.Surface.(platform.NativeTabDockSurface); ok {
 		s.PlaceNativeTabDocks(places)
 	}
@@ -152,21 +161,10 @@ func (nt *nativeTabDocks) place() {
 		if !e.alive(ne.id, ne.gen) || !e.shown(ne.id) || !e.n(ne.id).painted || e.isInert(ne.id) {
 			continue
 		}
-		b := e.absRect(ne.id)
-		clip := e.clipOf(ne.id).Intersect(b)
-		if b.Empty() || clip.Empty() {
+		b, clip, covers, ok := e.nativeOverlayBox(ne.id)
+		if !ok {
 			continue
 		}
-		posed := func(r Rect) Rect { return r }
-		if lb, sb := e.absRect(ne.id), e.shownBox(ne.id); lb != sb && lb.W > 0 && lb.H > 0 {
-			sx, sy := sb.W/lb.W, sb.H/lb.H
-			posed = func(r Rect) Rect { return Rect{sb.X + (r.X-lb.X)*sx, sb.Y + (r.Y-lb.Y)*sy, r.W * sx, r.H * sy} }
-		}
-		covers := e.covers(ne.id, clip)
-		for i, c := range covers {
-			covers[i] = rectF(posed(Rect{float32(c.X), float32(c.Y), float32(c.W), float32(c.H)}))
-		}
-		b, clip = posed(b), posed(clip)
 		items := Untrack(ne.spec.Items)
 		if len(items) == 0 {
 			continue
