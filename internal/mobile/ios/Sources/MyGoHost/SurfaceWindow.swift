@@ -655,6 +655,7 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     }
 
     var hasText: Bool { length > 0 }
+    var isEditable: Bool { editing }
 
     func insertText(_ s: String) { hideEditMenu(); edit(Event.textReplace(id: id, hasRange: false, start: 0, end: 0, text: s)) }
 
@@ -1035,7 +1036,10 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         if editing && selStart == selEnd && length > 0 && !nextActions.contains("select") {
             nextActions.insert("select", at: 0)
         }
-        guard !nextActions.isEmpty else {
+        // For focused editable inputs, still present UIEditMenuInteraction even
+        // when nextActions is empty (e.g. empty field + empty clipboard) so iOS 17+
+        // can surface native AutoFill (Contacts, Passwords, Credit Card, Scan Text).
+        guard !nextActions.isEmpty || editing else {
             hideMenu()
             return
         }
@@ -1103,8 +1107,13 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         case #selector(UIResponderStandardEditActions.selectAll(_:)):
             guard editing, length > 0, !(selStart == 0 && selEnd == length) else { return false }
             return menuVisible ? menuActions.contains("selectAll") : true
-        default:
+        case #selector(UIResponderStandardEditActions.delete(_:)):
             return false
+        default:
+            // Delegate other actions to UIResponder while editing so native iOS
+            // AutoFill and Live Text (captureTextFromCamera:) work seamlessly.
+            guard editing else { return false }
+            return super.canPerformAction(action, withSender: sender)
         }
     }
 

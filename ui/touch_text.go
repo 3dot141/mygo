@@ -503,13 +503,15 @@ func (f *fingers) beginCaretDrag(x, y, offsetY float32, fromHold bool) bool {
 	t.held = handleCaret
 	t.caretArmed = false
 	t.caretOffsetY = offsetY
-	t.caretDragged = !fromHold
 	t.caretFromHold = fromHold
 	f.hideEditMenu()
 	if !fromHold {
 		f.haptic("light")
 	}
 	f.dragHandle(x, y)
+	// Reset after initial placement so only subsequent finger movement marks
+	// a long-press caret session as dragged.
+	t.caretDragged = !fromHold
 	return true
 }
 
@@ -699,10 +701,13 @@ func (f *fingers) dragTextNodeEnd(x, y float32) bool {
 
 // releaseHandle lets go of the handle a finger held: the magnifier goes,
 // and the edit menu shows over the selection (on iOS, releasing a dragged
-// caret leaves the caret ready to type without popping the edit menu).
+// caret leaves the caret ready to type without popping the edit menu, while
+// lifting a stationary long-press pops the edit menu for Paste / AutoFill).
 func (f *fingers) releaseHandle(canceled bool) {
 	t := &f.tx
 	wasHeld := t.held
+	wasCaretFromHold := t.caretFromHold
+	wasCaretDragged := t.caretDragged
 	t.held = handleNone
 	t.caretArmed = false
 	t.caretOffsetY = 0
@@ -723,7 +728,7 @@ func (f *fingers) releaseHandle(canceled bool) {
 		}
 	}
 	f.touchSurface(func(s platform.TouchSurface) { s.HideMagnifier() })
-	if !canceled && (wasHeld != handleCaret || overscrollKind == overscrollStretch) {
+	if !canceled && (wasHeld != handleCaret || overscrollKind == overscrollStretch || (wasCaretFromHold && !wasCaretDragged)) {
 		f.showEditMenu()
 	}
 	f.e.mark(f.e.root, dirtyPaint)
@@ -767,7 +772,13 @@ func (f *fingers) showEditMenu() {
 	// When custom SelectionActions are present on a read-only selection, keep
 	// the horizontal edit pill focused on custom actions + Copy + system
 	// Look Up / Translate / Share without Select All crowding out Copy.
-	_, hasTextClient := f.textClient()
+	c, hasTextClient := f.textClient()
+	isEditable := hasTextClient && !c.isReadOnly()
+	if !hasTextClient {
+		if te, ok := e.editor().(*textEdit); ok {
+			isEditable = !te.isReadOnly()
+		}
+	}
 	omitSelectAll := !hasTextClient && selText != "" && sc != nil && len(sc.actions) > 0
 	for _, name := range [...]string{"cut", "copy", "paste", "selectAll"} {
 		if name == "selectAll" && omitSelectAll {
@@ -786,8 +797,18 @@ func (f *fingers) showEditMenu() {
 			}
 		}
 	}
-	if len(actions) == 0 || e.focused == 0 {
+	if e.focused == 0 {
 		return
+	}
+	if len(actions) == 0 {
+		if overscrollKind != overscrollBounce || !isEditable {
+			return
+		}
+		// On iOS, still present the native edit menu for focused editable
+		// inputs when no Go-side edit command applies (e.g. empty input with
+		// empty clipboard) so iOS 17+ AutoFill (Contacts, Passwords, Scan Text)
+		// remains accessible.
+		actions = []string{}
 	}
 	if len(selText) > 16384 {
 		cut := 16384

@@ -1996,3 +1996,109 @@ func TestTouchIOSDirectCaretDrag2D(t *testing.T) {
 		t.Errorf("tap on caret without drag should still show edit menu, got %q", menu)
 	}
 }
+
+// TestTouchIOSLongPressShowsEditMenuForPasteAndAutoFill verifies that on iOS,
+// a stationary long-press inside an editable input pops the native edit menu
+// on release (enabling Paste and iOS AutoFill for Contacts/Passwords/Scan Text),
+// whether the input is empty or non-empty and even when the clipboard is empty.
+func TestTouchIOSLongPressShowsEditMenuForPasteAndAutoFill(t *testing.T) {
+	t.Run("empty-input-empty-clipboard", func(t *testing.T) {
+		withOverscroll(t, overscrollBounce)
+		v := NewSignal("")
+		tt := NewTester(func() {
+			TextInput(v).Label("Field").Style(style.Width(240), style.Height(40))
+		}, 300, 100)
+		defer tt.Close()
+		tt.Frame()
+		r := box(t, tt, "Field")
+		pt := Point{r.X + 20, r.Y + r.H/2}
+		tt.FingerDown(pt)
+		tt.Advance(600 * time.Millisecond)
+		if _, ok := tt.Magnifier(); !ok {
+			t.Errorf("expected magnifier while holding empty input")
+		}
+		tt.FingerUp(pt)
+		tt.Frame()
+		if !tt.Focused("Field") {
+			t.Fatalf("expected Field to be focused after long press")
+		}
+		if _, ok := tt.Magnifier(); ok {
+			t.Errorf("magnifier stayed visible after lift")
+		}
+		if menu, _ := tt.EditMenu(); menu == nil {
+			t.Errorf("stationary long press on empty iOS input should open edit menu for AutoFill, got nil")
+		}
+	})
+
+	t.Run("empty-input-with-clipboard", func(t *testing.T) {
+		withOverscroll(t, overscrollBounce)
+		v := NewSignal("")
+		tt := NewTester(func() {
+			TextInput(v).Label("Field").Style(style.Width(240), style.Height(40))
+		}, 300, 100)
+		defer tt.Close()
+		tt.h.clipboard().WriteText("clip-payload")
+		tt.Frame()
+		r := box(t, tt, "Field")
+		pt := Point{r.X + 20, r.Y + r.H/2}
+		tt.FingerDown(pt)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerUp(pt)
+		tt.Frame()
+		if menu, _ := tt.EditMenu(); !slices.Contains(menu, "paste") {
+			t.Errorf("stationary long press with clipboard text: edit menu = %q, want paste", menu)
+		}
+	})
+
+	t.Run("non-empty-stationary-hold", func(t *testing.T) {
+		withOverscroll(t, overscrollBounce)
+		v := NewSignal("alpha beta gamma")
+		tt := NewTester(func() {
+			TextArea(v).Label("Area").Style(style.Width(300), style.Height(100))
+		}, 340, 140)
+		defer tt.Close()
+		tt.h.clipboard().WriteText("clip-payload")
+		tt.Frame()
+		r := box(t, tt, "Area")
+		pt := Point{r.X + 40, r.Y + 14}
+		tt.FingerDown(pt)
+		tt.Advance(600 * time.Millisecond)
+		if _, ok := tt.Magnifier(); !ok {
+			t.Errorf("expected magnifier during long press")
+		}
+		tt.FingerUp(pt)
+		tt.Frame()
+		if _, ok := tt.Magnifier(); ok {
+			t.Errorf("magnifier stayed after lift")
+		}
+		if a, b := selected(tt); a != b {
+			t.Fatalf("stationary long press should keep caret un-selected, got %d..%d", a, b)
+		}
+		menu, _ := tt.EditMenu()
+		if !slices.Contains(menu, "paste") || !slices.Contains(menu, "selectAll") {
+			t.Errorf("stationary long press on non-empty iOS input: edit menu = %q, want paste & selectAll", menu)
+		}
+	})
+
+	t.Run("password-input-long-press", func(t *testing.T) {
+		withOverscroll(t, overscrollBounce)
+		v := NewSignal("")
+		tt := NewTester(func() {
+			TextInput(v).Password(true).Label("Pass").Style(style.Width(240), style.Height(40))
+		}, 300, 100)
+		defer tt.Close()
+		tt.Frame()
+		r := box(t, tt, "Pass")
+		pt := Point{r.X + 20, r.Y + r.H/2}
+		tt.FingerDown(pt)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerUp(pt)
+		tt.Frame()
+		if !tt.Focused("Pass") {
+			t.Fatalf("expected Pass focused after long press")
+		}
+		if menu, _ := tt.EditMenu(); menu == nil {
+			t.Errorf("long press on iOS password input should open edit menu for AutoFill/Paste, got nil")
+		}
+	})
+}
