@@ -40,6 +40,8 @@ final class NativeMenuOverlayView: UIView {
         var isMenuPresenting = false
         var pendingMenu: UIMenu?
         var onPrimaryTap: (() -> Void)?
+        var onLongPressPrepare: (() -> Void)?
+        var onLongPressMenuWillDisplay: (() -> Void)?
 
         override func contextMenuInteraction(
             _ interaction: UIContextMenuInteraction,
@@ -47,7 +49,11 @@ final class NativeMenuOverlayView: UIView {
             animator: (any UIContextMenuInteractionAnimating)?
         ) {
             super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+            let wasPresenting = isMenuPresenting
             isMenuPresenting = true
+            if !wasPresenting && !showsMenuAsPrimaryAction {
+                onLongPressMenuWillDisplay?()
+            }
         }
 
         override func contextMenuInteraction(
@@ -88,6 +94,10 @@ final class NativeMenuOverlayView: UIView {
             btn.showsMenuAsPrimaryAction = true
             btn.changesSelectionAsPrimaryAction = false
             btn.addAction(UIAction { [weak btn] _ in
+                guard let btn, !btn.showsMenuAsPrimaryAction else { return }
+                btn.onLongPressPrepare?()
+            }, for: .touchDown)
+            btn.addAction(UIAction { [weak btn] _ in
                 btn?.onPrimaryTap?()
             }, for: .touchUpInside)
             self.button = btn
@@ -101,6 +111,12 @@ final class NativeMenuOverlayView: UIView {
 
     private var entries: [Int: Entry] = [:]
     private var order: [Int] = []
+    private lazy var longPressHaptic: UIImpactFeedbackGenerator = {
+        if #available(iOS 17.5, *) {
+            return UIImpactFeedbackGenerator(style: .medium, view: self)
+        }
+        return UIImpactFeedbackGenerator(style: .medium)
+    }()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -187,8 +203,18 @@ final class NativeMenuOverlayView: UIView {
                 entry.button.onPrimaryTap = {
                     Go.send(Event.nativeMenuPicked(id: windowID, anchor: anchorID, item: 0))
                 }
+                entry.button.onLongPressPrepare = { [weak self] in
+                    self?.longPressHaptic.prepare()
+                }
+                entry.button.onLongPressMenuWillDisplay = { [weak self] in
+                    guard let self else { return }
+                    self.longPressHaptic.impactOccurred()
+                    self.longPressHaptic.prepare()
+                }
             } else {
                 entry.button.onPrimaryTap = nil
+                entry.button.onLongPressPrepare = nil
+                entry.button.onLongPressMenuWillDisplay = nil
             }
 
             if entry.menuRev != spec.menuRev || entry.button.menu == nil {
