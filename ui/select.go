@@ -10,8 +10,8 @@ import (
 )
 
 // readList returns the items of a ListValue as they are now.
-func readList[T any, V ListValue[T]](v V) []T {
-	switch x := any(v).(type) {
+func readList[T any](v any) []T {
+	switch x := v.(type) {
 	case []T:
 		return x
 	case func() []T:
@@ -173,6 +173,10 @@ func (m *MultiSelectElement) Placeholder(s string) *MultiSelectElement {
 // pop-up button whose value is what it shows, and a list box choosing
 // several, its options selected while chosen.
 func MultiSelect[V ListValue[string]](selected *Signal[[]string], options V) *MultiSelectElement {
+	return multiSelectAny(selected, options)
+}
+
+func multiSelectAny(selected *Signal[[]string], options any) *MultiSelectElement {
 	c := cur()
 	e := c.e
 	sel := SelectBaseMultiple(selected)
@@ -253,6 +257,10 @@ func optionStyle() style.Attr {
 // Assistive technology sees a combo box whose options complete what is
 // typed, and reads the option highlighted as the focus is on it.
 func Combobox[V ListValue[string]](selected *Signal[string], options V) *TextInputElement {
+	return comboboxAny(selected, options)
+}
+
+func comboboxAny(selected *Signal[string], options any) *TextInputElement {
 	c := cur()
 	text := NewSignal(selected.Peek())
 	input := TextInput(text)

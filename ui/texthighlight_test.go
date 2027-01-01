@@ -164,3 +164,58 @@ func TestHighlightTextReveals(t *testing.T) {
 		t.Errorf("back to the first match, its text is at %v, out of view", r)
 	}
 }
+
+// TestHighlightTextRevealCenterInList: a TextHighlight with Reveal{Align: Center}
+// centers a specific text match inside a tall virtual List row rather than only
+// bringing it barely inside the viewport edge.
+func TestHighlightTextRevealCenterInList(t *testing.T) {
+	items := NewSignalFunc([]int{0, 1, 2}, nil)
+	terms := NewSignalFunc([]string(nil), nil)
+	cur := NewSignal(-1)
+	h := &TextHighlight{
+		Terms:        terms.Get,
+		Current:      cur.Get,
+		Color:        markRed,
+		CurrentColor: markBlue,
+		Reveal:       ScrollIntoViewOptions{Align: style.Center, Animation: &Smooth},
+	}
+	var list *ListElement[int, int]
+	tt := NewTester(func() {
+		list = List(items, func(i int) int { return i }, func(i int, _ ListRow) {
+			if i == 1 {
+				Column().Style(style.Width(style.Fill), style.Gap(24)).Children(func() {
+					for k := range 30 {
+						if k == 15 {
+							Text("Exact quoted target paragraph in the middle")
+						} else {
+							Text("Filler paragraph line inside a tall message row")
+						}
+					}
+				}).HighlightText(h)
+				return
+			}
+			Column().Style(style.Width(style.Fill), style.Height(400)).Children(func() {
+				Text("Neighbor row")
+			})
+		}).Style(style.Width(320), style.Height(300))
+	}, 320, 300)
+	defer tt.Close()
+
+	tt.Advance(16 * time.Millisecond)
+	list.ScrollTo(2, style.End)
+	tt.Advance(32 * time.Millisecond)
+
+	terms.Set([]string{"Exact quoted target paragraph in the middle"})
+	cur.Set(0)
+	list.ScrollTo(1, style.Start, Smooth)
+	tt.Advance(600 * time.Millisecond)
+
+	r := box(t, tt, "Exact quoted target paragraph in the middle")
+	mid := r.Y + r.H/2
+	if mid < 120 || mid > 180 {
+		t.Errorf("expected matched text centered near y=150, got rect=%v (mid=%.1f)", r, mid)
+	}
+	if _, blue := markFills(tt); len(blue) == 0 {
+		t.Errorf("expected current text highlight fill painted on matched text")
+	}
+}

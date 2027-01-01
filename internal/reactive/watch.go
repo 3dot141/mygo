@@ -58,6 +58,38 @@ func (w *Watch[T]) same(a, b T) bool {
 	return w.n.flags&cmpEqual != 0 && any(a) == any(b)
 }
 
+type watchApplySaved struct {
+	obs       *node
+	owner     *Owner
+	ownerNode *node
+	untracked bool
+	owned     bool
+}
+
+func watchEnterApply(n *node) watchApplySaved {
+	if n.inner != nil {
+		n.inner.disposeOwned()
+	}
+	s := watchApplySaved{
+		obs:       rt.observer,
+		owner:     rt.owner,
+		ownerNode: rt.ownerNode,
+		untracked: rt.untracked,
+		owned:     rt.owned,
+	}
+	rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned = nil, n.inner, n, true, false
+	rt.computing++
+	return s
+}
+
+func watchExitApply(s watchApplySaved) {
+	rt.computing--
+	rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned = s.obs, s.owner, s.ownerNode, s.untracked, s.owned
+	if rt.computing == 0 && rt.batch == 0 && !rt.flushing && rt.count > 0 {
+		flush()
+	}
+}
+
 // computeNode is compute, which computer calls.
 func (w *Watch[T]) computeNode() bool {
 	if DisposedMemoDiagnostics && DisposedDepended != nil {
@@ -78,22 +110,8 @@ func (w *Watch[T]) computeNode() bool {
 	}
 	prev := w.last
 	w.applied = false
-	if w.n.inner != nil {
-		w.n.inner.disposeOwned()
-	}
-	// apply runs as part of the watch, untracked: what it makes is the
-	// watch's, and what it writes runs once it is done.
-	// It may write, as a handler does: it is not an owned scope.
-	prevObs, prevOwner, prevNode, prevUntracked, prevOwned := rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned
-	rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned = nil, w.n.inner, &w.n, true, false
-	rt.computing++
-	defer func() {
-		rt.computing--
-		rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned = prevObs, prevOwner, prevNode, prevUntracked, prevOwned
-		if rt.computing == 0 && rt.batch == 0 && !rt.flushing && rt.count > 0 {
-			flush()
-		}
-	}()
+	saved := watchEnterApply(&w.n)
+	defer watchExitApply(saved)
 	w.apply(v, prev)
 	w.last, w.applied = v, true
 	if w.n.status&unsettled != 0 {

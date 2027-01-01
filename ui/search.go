@@ -78,8 +78,8 @@ func paintCross(p *Painter, r Rect, width float32, color style.Color) {
 
 // readListNow returns the items of a ListValue, tracked: an effect
 // reading them runs again as they change.
-func readListNow[T any, V ListValue[T]](v V) []T {
-	switch x := any(v).(type) {
+func readListNow[T any](v any) []T {
+	switch x := v.(type) {
 	case []T:
 		return x
 	case func() []T:
@@ -124,6 +124,10 @@ func matching(options []string, query string) []string {
 //
 //	ui.Autocomplete(app.city, cities).Label("City")
 func Autocomplete[V ListValue[string]](value *Signal[string], suggestions V, options ...AutocompleteOptions) *TextInputElement {
+	return autocompleteAny(value, suggestions, options...)
+}
+
+func autocompleteAny(value *Signal[string], suggestions any, options ...AutocompleteOptions) *TextInputElement {
 	var o AutocompleteOptions
 	if len(options) > 0 {
 		o = options[0]
@@ -280,6 +284,10 @@ func tokenLooksOf() *tokenLooks {
 // The chips wrap onto more lines as they fill the field, the input
 // taking the room left on the last line, or a line of its own.
 func TokenField[V ListValue[string]](tokens *Signal[[]string], suggestions V) *TokenFieldElement {
+	return tokenFieldAny(tokens, suggestions)
+}
+
+func tokenFieldAny(tokens *Signal[[]string], suggestions any) *TokenFieldElement {
 	c := cur()
 	e := c.e
 	l := tokenLooksOf()

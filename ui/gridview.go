@@ -97,6 +97,10 @@ func (r *gridCellRow[T]) index() int {
 //		ui.Text(p.Name)
 //	}).CellSize(140, 120).Select(app.photo)
 func GridView[T any, K comparable, V ListValue[T]](items V, key func(T) K, cell func(item T, r ListRow)) *GridElement[T, K] {
+	return newGridView(items, key, cell)
+}
+
+func newGridView[T any, K comparable](items any, key func(T) K, cell func(item T, r ListRow)) *GridElement[T, K] {
 	key = hashableKey(key)
 	c := cur()
 	e := c.e

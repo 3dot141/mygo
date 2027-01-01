@@ -330,11 +330,12 @@ type virtual[T any, K comparable] struct {
 	// known put it, following its item as the items change on the way.
 	// aiming is true while glideTo is starting that track in glideTop's
 	// coordinates.
-	land      *track
-	landRow   int
-	landKey   K
-	landAlign style.Alignment
-	aiming    bool
+	land       *track
+	landRow    int
+	landKey    K
+	landAlign  style.Alignment
+	aiming     bool
+	deltaTrack *track
 }
 
 // newVirtual makes a virtual container in c, of no rows yet.
@@ -850,6 +851,16 @@ func (v *virtual[T, K]) show(i int, align style.Alignment) {
 	v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 }
 
+// trackDelta marks the current propScroll track as a relative-delta
+// scrollRectIntoView animation so row height changes above v.anchor shift it.
+func (v *virtual[T, K]) trackDelta() {
+	if m := v.e.ext[v.id].more.motion; m != nil {
+		v.deltaTrack = m.tracks[propScroll]
+	} else {
+		v.deltaTrack = nil
+	}
+}
+
 // takeOver stops the notches of a wheel and a ScrollTo on their way, as
 // the app or the keys scroll at once, as setting scrollTop stops a smooth
 // scroll.
@@ -857,6 +868,7 @@ func (v *virtual[T, K]) takeOver() {
 	v.e.stopWheel(v.id)
 	v.e.stopScroll(v.id)
 	v.land = nil
+	v.deltaTrack = nil
 	v.dropRetained()
 	v.off -= v.upLeft
 	v.upLeft = 0
@@ -991,7 +1003,24 @@ func (v *virtual[T, K]) size(r *vrow[T, K]) float32 {
 		h *= f
 	}
 	if v.fixed == 0 {
+		var was float64
+		var tr *track
+		if v.deltaTrack != nil && v.e.ext[v.id] != nil && v.e.ext[v.id].more != nil && v.e.ext[v.id].more.motion != nil {
+			if cur := v.e.ext[v.id].more.motion.tracks[propScroll]; cur == v.deltaTrack {
+				tr = cur
+			} else {
+				v.deltaTrack = nil
+			}
+		}
+		if tr != nil {
+			was = v.top(v.anchor) + v.off
+		}
 		v.hs.setE(r.i, h, v.gen, v.rowWidth())
+		if tr != nil {
+			if dh := (v.top(v.anchor) + v.off) - was; dh != 0 {
+				tr.shift(1, dh)
+			}
+		}
 	}
 	if v.whileShown != nil && v.whileShown(r.i) {
 		old, ok := v.shownH[r.key]

@@ -197,26 +197,34 @@ func (m *Memo[T]) compute() bool {
 // computed ends a run of compute that read a value not ready or failed,
 // or that ran through after one did: off the path of a memo that never
 // waits.
-func (m *Memo[T]) computed(v T, st status, first bool) bool {
-	again := m.n.status&threw != 0
-	m.n.status &^= threw
+func memoFinishStatus(n *node, st status) (changed, done, had bool) {
+	again := n.status&threw != 0
+	n.status &^= threw
 	if st != 0 {
 		// It read a value not ready, or failed: that is its value now,
 		// which its readers take, and a failure of its own is over.
 		err := rt.caught
 		rt.caught = nil
-		if m.n.status&failed != 0 {
-			settled(&m.n)
+		if n.status&failed != 0 {
+			settled(n)
 		}
-		return setStatus(&m.n, st, err) || again
+		return setStatus(n, st, err) || again, true, false
 	}
-	had := again || m.n.status&(notReady|errored) != 0
+	had = again || n.status&(notReady|errored) != 0
 	if had {
-		setStatus(&m.n, 0, nil)
+		setStatus(n, 0, nil)
 	}
-	if m.n.status&failed != 0 {
+	if n.status&failed != 0 {
 		// A run the flush made failed (catch): it ran through now.
-		settled(&m.n)
+		settled(n)
+	}
+	return false, false, had
+}
+
+func (m *Memo[T]) computed(v T, st status, first bool) bool {
+	changed, done, had := memoFinishStatus(&m.n, st)
+	if done {
+		return changed
 	}
 	if !first && !had && m.same(m.value, v) {
 		return false

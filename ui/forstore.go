@@ -76,6 +76,10 @@ func Pick[T any](src *Store[[]T], pick func(items []T) []int) *Picked[T] {
 // their order among such keys. A key Go can't compare, as a slice in an
 // any, keys its row by its value, as it prints.
 func ForStore[T any, K comparable, V ForStoreValue[T]](items V, key func(T) K, row func(item *Store[T])) {
+	forStore(items, key, row)
+}
+
+func forStore[T any, K comparable](items any, key func(T) K, row func(item *Store[T])) {
 	f := &forStoreList[T, K]{key: hashableKey(key), row: row}
 	f.c = here()
 	f.group = f.c.group()
@@ -87,7 +91,7 @@ func ForStore[T any, K comparable, V ForStoreValue[T]](items V, key func(T) K, r
 	f.flatSnap = f.kind.Flat() && noNaNKey[K]()
 	reactive.OnCleanup(f.dispose)
 	var get func() []T
-	switch x := any(items).(type) {
+	switch x := items.(type) {
 	case *Store[[]T]:
 		f.follow(x)
 		return

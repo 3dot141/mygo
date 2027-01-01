@@ -263,7 +263,10 @@ func (l *ListElement[T, K]) pressEdit(r *vrow[T, K], ev PointerEvent, chosen boo
 //		ui.Text(f.Name)
 //	}).Select(app.chosen).RowLabel(func(f File) string { return f.Name })
 func List[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(item T, r ListRow)) *ListElement[T, K] {
-	c := cur()
+	return listBound(cur(), items, key, row)
+}
+
+func listBound[T any, K comparable](c *Context, items any, key func(T) K, row func(item T, r ListRow)) *ListElement[T, K] {
 	l := newList(c, key, listStyle.get(), listRowStyle.get())
 	l.v.mount = func(r *vrow[T, K]) {
 		l.mountRow(r)
@@ -702,8 +705,8 @@ func (l *ListElement[T, K]) setItems(list []T) {
 // itemsHaveRevision reports whether the collection's items are supplied
 // through a reactive value. A plain slice or an arbitrary callback may
 // expose edits the collection has not observed.
-func itemsHaveRevision[T any, V ListValue[T]](items V) bool {
-	switch any(items).(type) {
+func itemsHaveRevision[T any](items any) bool {
+	switch items.(type) {
 	case *Signal[[]T], *Memo[[]T]:
 		return true
 	default:
@@ -715,9 +718,9 @@ func itemsHaveRevision[T any, V ListValue[T]](items V) bool {
 // what gives them runs, as a slice changed in place is the same slice.
 // Once alive reports the element they show in gone, it stops: the
 // element's id may be another's by then (#3045).
-func bindItems[T any, V ListValue[T]](alive func() bool, items V, set func([]T)) {
+func bindItems[T any](alive func() bool, items any, set func([]T)) {
 	var get func() []T
-	switch x := any(items).(type) {
+	switch x := items.(type) {
 	case []T:
 		set(x)
 		return

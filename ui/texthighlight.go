@@ -39,6 +39,11 @@ type TextHighlight struct {
 	// Color marks the matches, and CurrentColor the current one: a light
 	// yellow and an orange by default, as the code editor's.
 	Color, CurrentColor style.Color
+	// Reveal controls how the current match is scrolled into view when it
+	// or the terms change. When zero, the match is brought just into view
+	// with a small margin; setting Align (e.g. style.Center) or Animation
+	// scrolls the match there as ScrollIntoView does.
+	Reveal ScrollIntoViewOptions
 
 	count *Signal[int]
 }
@@ -189,11 +194,17 @@ func (tm *textMarks) laid() bool {
 		}
 		hl.stale = false
 		if hl.reveal {
-			hl.reveal = false
-			if hl.current >= 0 && hl.current < len(hl.matches) {
+			if hl.current < 0 || len(hl.terms) == 0 {
+				hl.reveal = false
+			} else if hl.current < len(hl.matches) {
 				m := hl.matches[hl.current]
 				if r, ok := tm.rect(m); ok {
-					e.revealRect(m.id, r, 24)
+					hl.reveal = false
+					if hl.h.Reveal != (ScrollIntoViewOptions{}) {
+						e.scrollRectIntoView(m.id, e.posedRect(m.id, r), hl.h.Reveal)
+					} else {
+						e.revealRect(m.id, r, 24)
+					}
 					scrolled = true
 				}
 			}
@@ -274,7 +285,9 @@ func (e *engine) textsIn(id, root nodeID, out []nodeID) []nodeID {
 		return append(out, id)
 	}
 	if n.flags&(flagFocusable|flagClickable) != 0 && id != root {
-		return out // a control's text is the control's
+		if x == nil || x.scoped() == nil {
+			return out // a control's text is the control's
+		}
 	}
 	for c := n.first; c != 0; c = e.n(c).next {
 		out = e.textsIn(c, root, out)

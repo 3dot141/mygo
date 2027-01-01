@@ -123,6 +123,10 @@ type popupVirtual interface {
 // option list scrolls itself and shrinks to the window's room or the
 // panel's MaxHeight.
 func (s *SelectParts[T]) Items[V ListValue[T]](options V, row func(value T, item Element)) *OptionListElement[T] {
+	return s.itemsAny(options, row)
+}
+
+func (s *SelectParts[T]) itemsAny(options any, row func(value T, item Element)) *OptionListElement[T] {
 	c := here()
 	e := c.e
 	v, el := newVirtual(c, func(o indexedOption[T]) int { return o.i }, listStyle.get())
@@ -572,6 +576,10 @@ type comboVirtual interface {
 // scrolls itself and shrinks to the window's room or the panel's
 // Height/MaxHeight.
 func (cb *ComboboxParts) Items[V ListValue[string]](options V, row func(value string, item Element)) *OptionListElement[string] {
+	return cb.itemsAny(options, row)
+}
+
+func (cb *ComboboxParts) itemsAny(options any, row func(value string, item Element)) *OptionListElement[string] {
 	c := here()
 	e := c.e
 	v, el := newVirtual(c, func(o indexedOption[string]) int { return o.i }, listStyle.get())

@@ -186,6 +186,15 @@ func (l *ListElement[T, K]) rowAt(y float32) int {
 
 // dragScroll scrolls the list while the pointer dragging is near its top
 // or bottom, or past them, a step a frame, choosing the rows coming.
+func dragScrollEdges(e *engine, id nodeID, b Rect) (top, h float32) {
+	top, h = b.Y, b.H
+	if x := e.ext[id]; x != nil && x.scroll.bars != nil {
+		in := x.scroll.bars.inset.Physical(e.rtlAt(id))
+		top, h = top+in.Top, h-in.Top-in.Bottom
+	}
+	return top, h
+}
+
 func (l *ListElement[T, K]) dragScroll() {
 	d := l.drag
 	if !d.on || d.cancel != nil {
@@ -194,12 +203,7 @@ func (l *ListElement[T, K]) dragScroll() {
 	// The edges are those its scroll bars keep clear of (ScrollbarInsets),
 	// as a bar floating over its end.
 	e := l.c.e
-	b := l.Bounds()
-	top, h := b.Y, b.H
-	if x := e.ext[l.id]; x != nil && x.scroll.bars != nil {
-		in := x.scroll.bars.inset.Physical(e.rtlAt(l.id))
-		top, h = top+in.Top, h-in.Top-in.Bottom
-	}
+	top, h := dragScrollEdges(e, l.id, l.Bounds())
 	dy := dragScrollSpeed(d.at.Y-top, h)
 	moved := dy != 0 && l.v.scrollBy(float64(dy))
 	if a := l.across; a != nil && l.v.side != nil {

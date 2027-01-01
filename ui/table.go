@@ -174,6 +174,10 @@ type TableElement[T any, K comparable] struct {
 //		}
 //	}).Sort(app.sort).Select(app.chosen)
 func Table[T any, K comparable, V ListValue[T]](items V, key func(T) K, columns []TableColumn, cell func(item T, col int)) *TableElement[T, K] {
+	return newTable(items, key, columns, cell)
+}
+
+func newTable[T any, K comparable](items any, key func(T) K, columns []TableColumn, cell func(item T, col int)) *TableElement[T, K] {
 	c := cur()
 	e := c.e
 	tb := &TableElement[T, K]{

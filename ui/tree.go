@@ -401,7 +401,7 @@ func TreeBase[T any, K comparable, V ListValue[T]](roots V, key func(T) K, child
 	return tree(cur(), roots, key, children, row, false)
 }
 
-func tree[T any, K comparable, V ListValue[T]](c *Context, roots V, key func(T) K, children func(T) []T, row func(item T, r TreeRow), look bool) *TreeElement[T, K] {
+func tree[T any, K comparable](c *Context, roots any, key func(T) K, children func(T) []T, row func(item T, r TreeRow), look bool) *TreeElement[T, K] {
 	key = hashableKey(key)
 	ls, rs := style.Attr{}, style.Attr{}
 	if look {
@@ -426,8 +426,8 @@ func tree[T any, K comparable, V ListValue[T]](c *Context, roots V, key func(T) 
 
 // listReader returns a function reading a ListValue, following it when
 // it changes.
-func listReader[T any, V ListValue[T]](v V) func() []T {
-	switch x := any(v).(type) {
+func listReader[T any](v any) func() []T {
+	switch x := v.(type) {
 	case []T:
 		return func() []T { return x }
 	case func() []T:

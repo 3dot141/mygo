@@ -88,6 +88,15 @@ func (el Element) ScrollIntoView(o ScrollIntoViewOptions) {
 		return
 	}
 	r := e.shownBox(id)
+	e.scrollRectIntoView(id, r, o)
+}
+
+// scrollRectIntoView scrolls the scroll containers around id so that r
+// (in window DIPs, already posed) lands as o says.
+func (e *engine) scrollRectIntoView(id nodeID, r Rect, o ScrollIntoViewOptions) {
+	if o.Animation != nil {
+		checkAnimation(*o.Animation) // panics now for invalid options
+	}
 	var a []Animation
 	if o.Animation != nil {
 		a = append(a, *o.Animation)
@@ -106,9 +115,20 @@ func (el Element) ScrollIntoView(o ScrollIntoViewOptions) {
 				s.revealX((r.X-box.X)/k, r.W/k)
 			}
 			if dy := intoView(r.Y, r.H, box.Y, box.H, o.Align) / k; dy != 0 {
-				off, total, view := v.bar()
-				ty := min(max(float32(off)+dy, 0), max(float32(total-view), 0))
+				if g, ok := v.(interface {
+					glideActive() bool
+					takeOver()
+				}); ok && g.glideActive() {
+					// Switching from a row-level glideTo (glideTop coords + land hook)
+					// to an exact sub-row rect scroll in bar() coords.
+					g.takeOver()
+				}
+				off, _, _ := v.bar()
+				ty := float32(off) + dy
 				e.scrollTo(p, 0, ty, a)
+				if d, ok := v.(interface{ trackDelta() }); ok {
+					d.trackDelta()
+				}
 				r.Y -= (ty - float32(off)) * k
 			}
 			if o.NearestContainer {
