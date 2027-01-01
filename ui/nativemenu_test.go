@@ -231,3 +231,51 @@ func TestNativeMenuCallbacksEnterWindowContext(t *testing.T) {
 		t.Fatalf("copied = %q, want halo://session/tab_1", copied)
 	}
 }
+
+func TestNativeMenuSkipsRebuildWhileMoving(t *testing.T) {
+	ready := NewSignal(false)
+	builds := 0
+	tt := NewTester(func() {
+		Box().Style(style.Width(390), style.Height(844)).Children(func() {
+			Show(ready.Get, func() {
+				Box().Style(style.Position(style.Absolute), style.Top(54), style.Left(332), style.Width(38), style.Height(38)).
+					NativeMenu(NativeMenuSpec{
+						Appearance: NativeMenuOverlay,
+						Label:      "更多",
+						Build: func() []NativeMenuItem {
+							builds++
+							return []NativeMenuItem{{Label: "项"}}
+						},
+					})
+			})
+		})
+	}, 390, 844)
+	defer tt.Close()
+
+	host := &fakeNativeMenuHost{testHost: &testHost{}}
+	tt.e.host = host
+	ready.Set(true)
+	tt.Frame()
+	if builds != 1 {
+		t.Fatalf("initial mount builds = %d, want 1", builds)
+	}
+
+	// Simulate active touch scroll/fling (fingersMove=true): already-built menus must not rebuild every frame.
+	tt.e.fingersMove = true
+	for range 5 {
+		tt.e.mark(tt.e.root, dirtyPaint)
+		tt.Frame()
+	}
+	if builds != 1 {
+		t.Fatalf("builds during active scroll/movement = %d, want 1 (no per-frame rebuild)", builds)
+	}
+
+	// Once movement stops, next frame refreshes cleanly.
+	tt.e.fingersMove = false
+	tt.e.mark(tt.e.root, dirtyPaint)
+	tt.Frame()
+	if builds != 2 {
+		t.Fatalf("builds after movement settled = %d, want 2", builds)
+	}
+}
+

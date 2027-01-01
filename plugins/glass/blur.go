@@ -122,9 +122,18 @@ type blurLevel struct{ blur, lo, hi float32 }
 const finestLevel = 2
 
 // blurLevels returns the levels of a blur varying from least to most
-// pixels.
+// pixels at 1× scale.
 func blurLevels(least, most float32) []blurLevel {
+	return blurLevelsScaled(least, most, finestLevel)
+}
+
+// blurLevelsScaled returns the levels of a varying blur whose finest step
+// caps at finest pixels (finestLevel * scale so HiDPI screens match the same
+// logical DIP transition without issuing invisible full-resolution down=1
+// Gaussian passes).
+func blurLevelsScaled(least, most, finest float32) []blurLevel {
 	least = max(least, 0)
+	finest = max(finest, finestLevel)
 	if most <= least {
 		if least <= 0 {
 			return nil
@@ -133,7 +142,7 @@ func blurLevels(least, most float32) []blurLevel {
 	}
 	// The levels' his, from the most down, halving.
 	his := []float32{most}
-	for h := most; h > finestLevel && h/2 > least; {
+	for h := most; h > finest && h/2 > least; {
 		h /= 2
 		his = append(his, h)
 	}
@@ -165,7 +174,7 @@ func paintBlur(p *ui.Painter, box ui.Rect, radii [4]float32, b Blur) {
 	// The rectangle of the element, in pixels, as the painter snaps it.
 	px := scene.Rect{X: round(box.X * s), Y: round(box.Y * s)}
 	px.W, px.H = round((box.X+box.W)*s)-px.X, round((box.Y+box.H)*s)-px.Y
-	blurOps(px, radii == [4]float32{}, b.Radius*s, b.Mask, func(r scene.Rect, fx scene.EffectOp) {
+	blurOpsScaled(px, radii == [4]float32{}, b.Radius*s, finestLevel*max(s, 1), b.Mask, func(r scene.Rect, fx scene.EffectOp) {
 		p.Effect(fx.Effect, ui.Rect{X: r.X / s, Y: r.Y / s, W: r.W / s, H: r.H / s}, radii, fx.Blur, fx.Params)
 	})
 }
@@ -175,6 +184,10 @@ func paintBlur(p *ui.Painter, box ui.Rect, radii [4]float32, b Blur) {
 // level after another, each where the blur is more than its lo when r is
 // square, which it then reads only what is under.
 func blurOps(r scene.Rect, square bool, most float32, mask *ui.LinearGradient, op func(r scene.Rect, fx scene.EffectOp)) {
+	blurOpsScaled(r, square, most, finestLevel, mask, op)
+}
+
+func blurOpsScaled(r scene.Rect, square bool, most, finest float32, mask *ui.LinearGradient, op func(r scene.Rect, fx scene.EffectOp)) {
 	if r.W <= 0 || r.H <= 0 || most <= 0 {
 		return
 	}
@@ -185,7 +198,7 @@ func blurOps(r scene.Rect, square bool, most float32, mask *ui.LinearGradient, o
 		line = maskLine(r, *mask)
 		at0, at1 = most*float32(mask.From.A)/255, most*float32(mask.To.A)/255
 	}
-	for _, l := range blurLevels(min(at0, at1), max(at0, at1)) {
+	for _, l := range blurLevelsScaled(min(at0, at1), max(at0, at1), finest) {
 		lr := r
 		if square && l.lo >= 0 {
 			var ok bool

@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
 final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate, UIScribbleInteractionDelegate, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
     private var link: CADisplayLink?
     private var frameWanted = false
+    private var rateLowered = false
     private var idleTicks = 0
     private var sheetScroll: UIPanGestureRecognizer?
     private var fingers: [ObjectIdentifier: Int] = [:]
@@ -205,8 +206,19 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     /// or at the display's rate for 0: a ProMotion display then refreshes as
     /// often, and a drawing asking for fewer frames wakes the app no more.
     func setFrameRate(_ fps: Double) {
+        rateLowered = fps > 0
         let f = Float(fps)
         link?.preferredFrameRateRange = fps > 0 ? CAFrameRateRange(minimum: f, maximum: f, preferred: f) : SurfaceWindow.displayRate
+    }
+
+    /// Immediately restores ProMotion display rate on the UIKit main thread when
+    /// a finger touches or moves so touch-driven scrolling never stalls waiting
+    /// for Go's async SetFrameRate(0) round-trip after a low-FPS loader tick.
+    private func restoreDisplayRateForTouch() {
+        if rateLowered {
+            rateLowered = false
+            link?.preferredFrameRateRange = SurfaceWindow.displayRate
+        }
     }
 
     @objc private func tick(_ l: CADisplayLink) {
@@ -438,10 +450,12 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         // A finger landing anywhere puts the edit menu away, as UIKit's text
         // views do; one on the menu reaches the menu, not this view.
         hideEditMenu()
+        restoreDisplayRateForTouch()
         send(t, "down", with: e)
         requestFrame()
     }
     override func touchesMoved(_ t: Set<UITouch>, with e: UIEvent?) {
+        restoreDisplayRateForTouch()
         // During multi-touch (pinch-to-zoom), sending all coalesced samples of
         // one finger before the other causes alternating midpoint/distance
         // jitter; send the latest position per active touch instead, keeping
@@ -467,6 +481,7 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         requestFrame()
     }
     override func touchesEnded(_ t: Set<UITouch>, with e: UIEvent?) {
+        restoreDisplayRateForTouch()
         send(t, "up", with: e)
         requestFrame()
     }

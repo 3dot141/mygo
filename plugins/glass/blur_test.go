@@ -349,3 +349,23 @@ func TestDynamicBlurProgressiveSweep(t *testing.T) {
 		t.Fatalf("at reverse p=0 expected refocused full contrast 255, got %d", backC)
 	}
 }
+
+func TestBlurLevelsScaledForHiDPI(t *testing.T) {
+	// At 3x Retina scale (finest = 2*3 = 6px = 2 DIP), a 16 DIP (48px) progressive blur
+	// must skip sub-DIP down=1 levels (<6px) while preserving exact total variance.
+	levels := blurLevelsScaled(0, 48, finestLevel*3)
+	if len(levels) != 4 {
+		t.Fatalf("3x 48px levels = %d, want 4: %v", len(levels), levels)
+	}
+	if levels[0].hi < 6 {
+		t.Fatalf("finest 3x level hi = %v, want >= 6", levels[0].hi)
+	}
+	var v float64
+	for _, l := range levels {
+		v += float64(l.blur * l.blur)
+	}
+	if math.Abs(math.Sqrt(v)-48) > 1e-3 {
+		t.Fatalf("total variance sqrt = %v, want 48", math.Sqrt(v))
+	}
+}
+

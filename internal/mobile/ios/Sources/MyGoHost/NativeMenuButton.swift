@@ -128,6 +128,7 @@ final class NativeMenuOverlayView: UIView {
 
     func apply(_ data: [UInt8], windowID: Int) {
         let specs = Self.decodeAnchors(data)
+        var orderChanged = false
         var activeIDs = Set<Int>()
         var newOrder: [Int] = []
 
@@ -142,17 +143,28 @@ final class NativeMenuOverlayView: UIView {
                 entry = Entry(anchorID: spec.anchorID)
                 entries[spec.anchorID] = entry
                 addSubview(entry.clipView)
+                orderChanged = true
             }
 
             entry.clip = spec.clip
             entry.covers = spec.covers
-            entry.clipView.frame = spec.clip
+            if entry.clipView.frame != spec.clip {
+                entry.clipView.frame = spec.clip
+            }
             let center = CGPoint(x: spec.frame.midX, y: spec.frame.midY)
             let occluded = !entry.button.isMenuPresenting && spec.covers.contains { $0.contains(center) }
-            entry.clipView.isHidden = spec.clip.isEmpty || spec.frame.isEmpty || occluded
-            entry.button.frame = spec.frame.offsetBy(dx: -spec.clip.minX, dy: -spec.clip.minY)
-            entry.button.accessibilityLabel = spec.label.isEmpty ? nil : spec.label
-            bringSubviewToFront(entry.clipView)
+            let hidden = spec.clip.isEmpty || spec.frame.isEmpty || occluded
+            if entry.clipView.isHidden != hidden {
+                entry.clipView.isHidden = hidden
+            }
+            let btnFrame = spec.frame.offsetBy(dx: -spec.clip.minX, dy: -spec.clip.minY)
+            if entry.button.frame != btnFrame {
+                entry.button.frame = btnFrame
+            }
+            let accLabel = spec.label.isEmpty ? nil : spec.label
+            if entry.button.accessibilityLabel != accLabel {
+                entry.button.accessibilityLabel = accLabel
+            }
 
             let styleChanged = entry.appearance != spec.appearance ||
                 entry.symbol != spec.symbol ||
@@ -166,7 +178,10 @@ final class NativeMenuOverlayView: UIView {
                 Self.applyAppearance(entry.button, spec: spec)
             }
 
-            entry.button.showsMenuAsPrimaryAction = !spec.longPressOnly
+            let primary = !spec.longPressOnly
+            if entry.button.showsMenuAsPrimaryAction != primary {
+                entry.button.showsMenuAsPrimaryAction = primary
+            }
             if spec.longPressOnly {
                 let anchorID = spec.anchorID
                 entry.button.onPrimaryTap = {
@@ -197,6 +212,13 @@ final class NativeMenuOverlayView: UIView {
             }
         }
 
+        if orderChanged || newOrder != order {
+            for id in newOrder {
+                if let entry = entries[id] {
+                    bringSubviewToFront(entry.clipView)
+                }
+            }
+        }
         order = newOrder
         for (id, entry) in entries where !activeIDs.contains(id) {
             entry.clipView.removeFromSuperview()

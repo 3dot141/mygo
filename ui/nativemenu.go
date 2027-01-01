@@ -239,7 +239,7 @@ func (nm *nativeMenus) place() {
 			continue
 		}
 
-		if ne.menuRev == 0 || nm.dirty || !e.inSlideLayer(ne.id) {
+		if ne.menuRev == 0 || nm.dirty || (!e.inSlideLayer(ne.id) && !e.moves()) {
 			nextActionID := 1
 			actions := make(map[int]func())
 			nodes := compileNativeMenuNodes(ne.spec.Build(), &nextActionID, actions)
