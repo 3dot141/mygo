@@ -2065,7 +2065,7 @@ func (f *fingers) longPressTarget(x, y float32) nodeID {
 				continue
 			}
 			xe := e.ext[id]
-			if xe != nil && (xe.more.touch != nil && xe.more.touch.onLongPress != nil || xe.more.onMenu != nil) || n.flags&flagTextInput != 0 || e.selectsWord(id) {
+			if xe != nil && (xe.more.touch != nil && xe.more.touch.onLongPress != nil || xe.more.onMenu != nil || textNodeLongPress(xe, p) != nil) || n.flags&flagTextInput != 0 || e.selectsWord(id) {
 				if e.disabledIn(id, 0) {
 					return 0
 				}
@@ -2130,6 +2130,8 @@ func (f *fingers) longPress() {
 	switch {
 	case xe != nil && xe.more.touch != nil && xe.more.touch.onLongPress != nil:
 		e.handle(xe.more.touch.onLongPress)
+	case textNodeLongPress(xe, p) != nil:
+		e.handle(textNodeLongPress(xe, p))
 	case e.n(id).flags&flagTextInput != 0:
 		if overscrollKind == overscrollBounce && f.isEditableTextInput(id) {
 			// On iOS, long-pressing inside an editable text input activates

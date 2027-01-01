@@ -55,6 +55,15 @@ type Options struct {
 	// opens http, https and mailto addresses in the browser, and ignores
 	// other links. Footnote references always scroll without calling OnLink.
 	OnLink func(url string) bool
+	// OnLinkSecondary, when set, intercepts a secondary click (right-click or
+	// menu key) on a link at window position pos. Return true to consume the
+	// event and suppress enclosing context menus; return false to fall through
+	// to LinkMenu or the surrounding view's menu.
+	OnLinkSecondary func(url string, pos ui.Point) bool
+	// OnLinkLongPress, when set, runs when a touch finger long-presses a link,
+	// receiving its destination and window-space bounds. Ordinary non-link text
+	// in the same paragraph keeps native word selection.
+	OnLinkLongPress func(url string, bounds ui.Rect)
 	// LinkMenu, when set, makes the context menu of a link, given its
 	// destination, as a chat's Copy Path and Reveal in Finder for a link
 	// to a file: m.EditItems adds the text's Copy and Select All to it.
@@ -1785,6 +1794,25 @@ func (st *viewState) linkOf(el ui.Element, row *pieceRow) {
 			// they have no destination of their own.
 			if l := &row.link; l.note == "" && l.dest != "" && !strings.HasPrefix(l.dest, "#") {
 				menu(m, l.dest)
+			}
+		})
+	}
+	if sec := st.o.OnLinkSecondary; sec != nil {
+		el.OnContextMenu(func(p ui.Point, keys bool) bool {
+			if l := &row.link; l.note == "" && l.dest != "" && !strings.HasPrefix(l.dest, "#") {
+				if keys {
+					b := el.Bounds()
+					p = ui.Point{X: b.X, Y: b.Y + b.H}
+				}
+				return sec(l.dest, p)
+			}
+			return false
+		})
+	}
+	if lp := st.o.OnLinkLongPress; lp != nil {
+		el.OnLongPress(func() {
+			if l := &row.link; l.note == "" && l.dest != "" && !strings.HasPrefix(l.dest, "#") {
+				lp(l.dest, el.Bounds())
 			}
 		})
 	}

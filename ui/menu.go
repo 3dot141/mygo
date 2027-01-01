@@ -426,6 +426,49 @@ func (el Element) ContextMenu(build func(m *Menu)) Element {
 	return el.menuTrigger(build, false, false)
 }
 
+// OnContextMenu handles a secondary click (or menu key) on the element
+// without opening a ui.Menu. Return true to consume the event and stop it
+// from reaching an enclosing element's ContextMenu; return false to let
+// the enclosing menu handle it.
+func (el Element) OnContextMenu(fn func(p Point, keys bool) bool) Element {
+	id := el.node()
+	if id == 0 || fn == nil {
+		return el
+	}
+	e := el.c.e
+	x := e.x(id)
+	if e.n(id).kind == kindRun {
+		prev := x.runOf().menu
+		x.runOf().menu = func(p Point, keys bool) bool {
+			if fn(p, keys) {
+				return true
+			}
+			return prev != nil && prev(p, keys)
+		}
+		return el
+	}
+	prev := x.more.onMenu
+	x.moreOf().onMenu = func(p Point, keys bool) {
+		if fn(p, keys) {
+			return
+		}
+		if prev != nil {
+			prev(p, keys)
+			return
+		}
+		for at := e.n(id).parent; at != 0; at = e.n(at).parent {
+			if e.n(at).flags&flagDisabled != 0 {
+				return
+			}
+			if ax := e.ext[at]; ax != nil && ax.more.onMenu != nil {
+				ax.more.onMenu(p, keys)
+				return
+			}
+		}
+	}
+	return el
+}
+
 // PopoverMenu gives the element a context menu drawn in the window, with
 // the theme's look, as ContextMenu does while the window draws its menus.
 func (el Element) PopoverMenu(build func(m *Menu)) Element {

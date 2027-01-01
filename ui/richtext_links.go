@@ -48,7 +48,44 @@ func (tn *textNode) active(k int) bool {
 		return false
 	}
 	x := tn.e.ext[tn.runs[k]]
-	return x != nil && (x.onClick != nil || x.acc.desc != "" || x.more.run != nil && x.more.run.menu != nil || tn.e.n(tn.runs[k]).flags&flagTip != 0)
+	return x != nil && (x.onClick != nil || x.acc.desc != "" || x.more.run != nil && x.more.run.menu != nil || x.more.touch != nil && x.more.touch.onLongPress != nil || tn.e.n(tn.runs[k]).flags&flagTip != 0)
+}
+
+// longPressRunAt returns the run node at window point p that registered
+// OnLongPress and is not disabled, or 0 for none.
+func (tn *textNode) longPressRunAt(p Point) nodeID {
+	if !tn.composed || len(tn.runs) == 0 {
+		return 0
+	}
+	e := tn.e
+	q, r := e.unpose(tn.id, p), e.absRect(tn.id)
+	k := tn.linkAt(q.X-r.X, q.Y-r.Y)
+	if k < 0 || k >= len(tn.runs) || tn.runs[k] == 0 || tn.runDisabled(k) {
+		return 0
+	}
+	runID := tn.runs[k]
+	if rx := e.ext[runID]; rx != nil && rx.more.touch != nil && rx.more.touch.onLongPress != nil {
+		return runID
+	}
+	return 0
+}
+
+func textNodeLongPress(xe *nodeExt, p Point) func() {
+	if xe == nil {
+		return nil
+	}
+	tn, ok := xe.widget.(*textNode)
+	if !ok {
+		return nil
+	}
+	runID := tn.longPressRunAt(p)
+	if runID == 0 {
+		return nil
+	}
+	if rx := tn.e.ext[runID]; rx != nil && rx.more.touch != nil {
+		return rx.more.touch.onLongPress
+	}
+	return nil
 }
 
 // nextLink returns the link after run k, or before it (back), -1 for
