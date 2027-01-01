@@ -87,6 +87,11 @@ func (ed *editor) dispatch(ev InputEvent) bool {
 		return ed.pointerMove(ev)
 	case InputPointerUp:
 		if ed.gesture.active || ed.scrollbar.active {
+			if ev.Canceled && ed.gesture.active && ed.gesture.drag != nil {
+				if ds, ok := ed.o.decor.(*diffSide); ok {
+					ds.d.cancelLinePress()
+				}
+			}
 			ed.gesture.active = false
 			ed.scrollbar.active = false
 			ed.endGroup()

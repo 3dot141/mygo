@@ -151,7 +151,13 @@ type DiffState struct {
 	// selected clears the selection, which OnLineSelection reports with
 	// the zero DiffLineRange; SelectedLines tells it from line 0 of Old.
 	LineSelection   bool
-	OnLineSelection func(DiffLineRange)
+	// TapExtendSelection makes touch/single-tap line selection mobile-friendly:
+	// tapping a second line while a single line is selected extends into a
+	// multi-line range without needing Shift, and in DiffUnified mode selections
+	// and drags can span seamlessly across deleted (DiffOld) and added/context
+	// (DiffNew) lines.
+	TapExtendSelection bool
+	OnLineSelection    func(DiffLineRange)
 	// OnGutterButton shows a + on the gutter of the line under the
 	// pointer, as to comment on it, and is called with the line when it
 	// is clicked.
@@ -217,6 +223,20 @@ type DiffState struct {
 	keep     *keptLine
 	selected DiffLineRange
 	hasSel   bool
+	// Unified visual-order selection (used when TapExtendSelection is enabled in DiffUnified)
+	// so selections and drags can span both deleted (DiffOld) and new/context (DiffNew) lines.
+	hasUnifiedSel bool
+	unifiedRange  [2]DiffUnifiedLine
+	unifiedAnchor DiffUnifiedLine
+	// Snapshot before a gutter press so a canceled press (e.g. horizontal swipe-back takeover)
+	// restores the prior selection cleanly without leaving a stray single-line selection.
+	pressSnapValid   bool
+	pressSnapSel     DiffLineRange
+	pressSnapHasSel  bool
+	pressSnapAnchor  int
+	pressSnapHasUni  bool
+	pressSnapUniRng  [2]DiffUnifiedLine
+	pressSnapUniAnc  DiffUnifiedLine
 	// extraSel are further ranges painted as selected, beside the one the
 	// clicks and keys extend (SetExtraSelectedLines).
 	extraSel []DiffLineRange
@@ -345,6 +365,13 @@ const (
 type DiffLineRange struct {
 	Side       DiffSide
 	Start, End int
+}
+
+// DiffUnifiedLine identifies one visual line in a unified diff selection
+// (either a deleted line on DiffOld or an added/unchanged line on DiffNew).
+type DiffUnifiedLine struct {
+	Side DiffSide
+	Line int
 }
 
 // DiffAnnotation is room under a line of a side for what
@@ -538,6 +565,170 @@ func (d *DiffState) SetSelectedLines(r DiffLineRange, ok bool) {
 		r.Start, r.End = r.End, r.Start
 	}
 	d.selected, d.hasSel, d.selAnchor = r, ok, r.Start
+	d.hasUnifiedSel = false
+	d.pressSnapValid = false
+}
+
+// SelectedUnifiedLines returns all currently selected visual lines in exact
+// top-to-bottom unified display order (including both deleted DiffOld lines and
+// added/unchanged DiffNew lines when a cross-side unified selection is active).
+func (d *DiffState) SelectedUnifiedLines() []DiffUnifiedLine {
+	if !d.hasSel {
+		return nil
+	}
+	d.ensure()
+	if d.hasUnifiedSel && d.Layout == DiffUnified {
+		loK := d.unifiedKey(d.unifiedRange[0].Side, d.unifiedRange[0].Line)
+		hiK := d.unifiedKey(d.unifiedRange[1].Side, d.unifiedRange[1].Line)
+		if !loK.valid || !hiK.valid {
+			return nil
+		}
+		var out []DiffUnifiedLine
+		newLines := 0
+		if d.New != nil {
+			newLines = d.New.LineCount()
+		}
+		hIdx := 0
+		hunks := d.model.hunks
+		emitDeletedBefore := func(newLine int) {
+			for hIdx < len(hunks) && hunks[hIdx].B0 == newLine {
+				h := hunks[hIdx]
+				for ol := h.A0; ol < h.A1; ol++ {
+					k := d.unifiedKey(DiffOld, ol)
+					if k.valid && !k.less(loK) && !hiK.less(k) {
+						out = append(out, DiffUnifiedLine{Side: DiffOld, Line: ol})
+					}
+				}
+				hIdx++
+			}
+		}
+		for nl := 0; nl < newLines; nl++ {
+			emitDeletedBefore(nl)
+			k := d.unifiedKey(DiffNew, nl)
+			if k.valid && !k.less(loK) && !hiK.less(k) {
+				out = append(out, DiffUnifiedLine{Side: DiffNew, Line: nl})
+			}
+		}
+		emitDeletedBefore(newLines)
+		return out
+	}
+	start, end := d.selected.Start, d.selected.End
+	if end < start {
+		start, end = end, start
+	}
+	out := make([]DiffUnifiedLine, 0, end-start+1)
+	for l := start; l <= end; l++ {
+		out = append(out, DiffUnifiedLine{Side: d.selected.Side, Line: l})
+	}
+	return out
+}
+
+type unifiedVisualKey struct {
+	valid  bool
+	newPos int
+	tier   int // 0 = deleted block before newPos, 1 = new/unchanged line at newPos
+	sub    int // offset inside deleted block
+}
+
+func (a unifiedVisualKey) less(b unifiedVisualKey) bool {
+	if a.newPos != b.newPos {
+		return a.newPos < b.newPos
+	}
+	if a.tier != b.tier {
+		return a.tier < b.tier
+	}
+	return a.sub < b.sub
+}
+
+func (d *DiffState) unifiedKey(side DiffSide, line int) unifiedVisualKey {
+	if line < 0 {
+		return unifiedVisualKey{}
+	}
+	if side == DiffNew {
+		return unifiedVisualKey{valid: true, newPos: line, tier: 1, sub: 0}
+	}
+	for _, h := range d.model.hunks {
+		if line >= h.A0 && line < h.A1 {
+			return unifiedVisualKey{valid: true, newPos: h.B0, tier: 0, sub: line - h.A0}
+		}
+	}
+	return unifiedVisualKey{}
+}
+
+func (d *DiffState) unifiedOrdered(a, b DiffUnifiedLine) (DiffUnifiedLine, DiffUnifiedLine) {
+	ka := d.unifiedKey(a.Side, a.Line)
+	kb := d.unifiedKey(b.Side, b.Line)
+	if kb.valid && (!ka.valid || kb.less(ka)) {
+		return b, a
+	}
+	return a, b
+}
+
+func (d *DiffState) syncPrimaryRangeFromUnified() {
+	if !d.hasUnifiedSel {
+		return
+	}
+	a, b := d.unifiedRange[0], d.unifiedRange[1]
+	if a.Side == b.Side {
+		lo, hi := min(a.Line, b.Line), max(a.Line, b.Line)
+		d.selected = DiffLineRange{Side: a.Side, Start: lo, End: hi}
+		d.selAnchor = a.Line
+		return
+	}
+	// Mixed Old+New range: keep d.selected anchored on DiffNew span when present so
+	// existing single-side callers still receive a valid line range.
+	lines := d.SelectedUnifiedLines()
+	minNew, maxNew := -1, -1
+	for _, ul := range lines {
+		if ul.Side == DiffNew {
+			if minNew < 0 || ul.Line < minNew {
+				minNew = ul.Line
+			}
+			if ul.Line > maxNew {
+				maxNew = ul.Line
+			}
+		}
+	}
+	if minNew >= 0 {
+		d.selected = DiffLineRange{Side: DiffNew, Start: minNew, End: maxNew}
+		d.selAnchor = minNew
+		return
+	}
+	d.selected = DiffLineRange{Side: a.Side, Start: a.Line, End: a.Line}
+	d.selAnchor = a.Line
+}
+
+func (d *DiffState) snapshotSelBeforePress() {
+	d.pressSnapValid = true
+	d.pressSnapSel = d.selected
+	d.pressSnapHasSel = d.hasSel
+	d.pressSnapAnchor = d.selAnchor
+	d.pressSnapHasUni = d.hasUnifiedSel
+	d.pressSnapUniRng = d.unifiedRange
+	d.pressSnapUniAnc = d.unifiedAnchor
+}
+
+func (d *DiffState) cancelLinePress() {
+	if !d.pressSnapValid {
+		return
+	}
+	defer d.update()
+	d.pressSnapValid = false
+	changed := d.hasSel != d.pressSnapHasSel || d.selected != d.pressSnapSel ||
+		d.hasUnifiedSel != d.pressSnapHasUni || d.unifiedRange != d.pressSnapUniRng
+	d.selected = d.pressSnapSel
+	d.hasSel = d.pressSnapHasSel
+	d.selAnchor = d.pressSnapAnchor
+	d.hasUnifiedSel = d.pressSnapHasUni
+	d.unifiedRange = d.pressSnapUniRng
+	d.unifiedAnchor = d.pressSnapUniAnc
+	if changed && d.OnLineSelection != nil {
+		if d.hasSel {
+			d.OnLineSelection(d.selected)
+		} else {
+			d.OnLineSelection(DiffLineRange{})
+		}
+	}
 }
 
 // SetExtraSelectedLines paints further line ranges as selected, beside the
@@ -561,8 +752,17 @@ func (d *DiffState) flagged(side DiffSide, line int) bool {
 
 // lineSelected reports whether a line of a side is painted as selected.
 func (d *DiffState) lineSelected(side DiffSide, line int) bool {
-	if d.hasSel && d.selected.Side == side && line >= d.selected.Start && line <= d.selected.End {
-		return true
+	if d.hasSel {
+		if d.hasUnifiedSel && d.Layout == DiffUnified {
+			k := d.unifiedKey(side, line)
+			lo := d.unifiedKey(d.unifiedRange[0].Side, d.unifiedRange[0].Line)
+			hi := d.unifiedKey(d.unifiedRange[1].Side, d.unifiedRange[1].Line)
+			if k.valid && lo.valid && hi.valid && !k.less(lo) && !hi.less(k) {
+				return true
+			}
+		} else if d.selected.Side == side && line >= d.selected.Start && line <= d.selected.End {
+			return true
+		}
 	}
 	for _, r := range d.extraSel {
 		if r.Side == side && line >= r.Start && line <= r.End {
@@ -1087,6 +1287,48 @@ func (d *DiffState) revealedBefore(a int) int {
 // it from its nearer end.
 func (d *DiffState) selectLine(side DiffSide, line int, extend bool) {
 	defer d.update()
+	d.snapshotSelBeforePress()
+	if d.TapExtendSelection && d.Layout == DiffUnified {
+		p := DiffUnifiedLine{Side: side, Line: line}
+		if d.hasSel && !d.hasUnifiedSel {
+			d.hasUnifiedSel = true
+			d.unifiedRange = [2]DiffUnifiedLine{
+				{Side: d.selected.Side, Line: d.selected.Start},
+				{Side: d.selected.Side, Line: d.selected.End},
+			}
+			d.unifiedAnchor = d.unifiedRange[0]
+		}
+		switch {
+		case d.hasSel && d.hasUnifiedSel && d.unifiedRange[0] == p && d.unifiedRange[1] == p:
+			d.hasSel = false
+			d.hasUnifiedSel = false
+		case d.hasSel && d.hasUnifiedSel && (extend || d.unifiedRange[0] == d.unifiedRange[1]):
+			anchor := d.unifiedAnchor
+			if d.unifiedRange[0] == d.unifiedRange[1] {
+				anchor = d.unifiedRange[0]
+			}
+			lo, hi := d.unifiedOrdered(anchor, p)
+			d.unifiedRange = [2]DiffUnifiedLine{lo, hi}
+			d.unifiedAnchor = anchor
+			d.syncPrimaryRangeFromUnified()
+		default:
+			d.hasSel = true
+			d.hasUnifiedSel = true
+			d.unifiedRange = [2]DiffUnifiedLine{p, p}
+			d.unifiedAnchor = p
+			d.selected = DiffLineRange{Side: side, Start: line, End: line}
+			d.selAnchor = line
+		}
+		if d.OnLineSelection != nil {
+			if d.hasSel {
+				d.OnLineSelection(d.selected)
+			} else {
+				d.OnLineSelection(DiffLineRange{})
+			}
+		}
+		return
+	}
+	d.hasUnifiedSel = false
 	switch {
 	case extend && d.hasSel && d.selected.Side == side:
 		if line < d.selected.Start {
@@ -1109,12 +1351,34 @@ func (d *DiffState) selectLine(side DiffSide, line int, extend bool) {
 }
 
 // dragLine extends the selection from its anchor to a line of its side
-// the pointer drags over, reporting it when it changes. Lines of the
-// other side, as the added lines below deleted ones in a unified view,
-// leave it as it is.
+// the pointer drags over, reporting it when it changes. When TapExtendSelection
+// is enabled in DiffUnified mode, drags can span seamlessly across deleted
+// (DiffOld) and added/context (DiffNew) lines.
 func (d *DiffState) dragLine(side DiffSide, line int) {
 	defer d.update()
-	if !d.hasSel || side != d.selected.Side {
+	if !d.hasSel {
+		return
+	}
+	if d.TapExtendSelection && d.Layout == DiffUnified {
+		if !d.hasUnifiedSel {
+			d.hasUnifiedSel = true
+			d.unifiedAnchor = DiffUnifiedLine{Side: d.selected.Side, Line: d.selAnchor}
+			d.unifiedRange = [2]DiffUnifiedLine{d.unifiedAnchor, d.unifiedAnchor}
+		}
+		p := DiffUnifiedLine{Side: side, Line: line}
+		lo, hi := d.unifiedOrdered(d.unifiedAnchor, p)
+		next := [2]DiffUnifiedLine{lo, hi}
+		if next == d.unifiedRange {
+			return
+		}
+		d.unifiedRange = next
+		d.syncPrimaryRangeFromUnified()
+		if d.OnLineSelection != nil {
+			d.OnLineSelection(d.selected)
+		}
+		return
+	}
+	if side != d.selected.Side {
 		return
 	}
 	r := DiffLineRange{Side: side, Start: min(d.selAnchor, line), End: max(d.selAnchor, line)}

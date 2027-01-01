@@ -126,6 +126,8 @@ type touchExt struct {
 	drags panAxes
 	// dragWhen dynamically gates drags (DragAxisWhen); nil means always on.
 	dragWhen func() bool
+	// dragAxisWhere dynamically gates DragAxis by local (x, y) coordinates.
+	dragAxisWhere func(x, y float32) bool
 	// dragWhere says where it follows one whichever way (DragWhere).
 	dragWhere func(x, y float32) bool
 	// dragAxis says DragAxis gave drags, which a mouse then follows too.
@@ -175,7 +177,24 @@ func (el Element) DragAxis(axes ...style.Axis) Element {
 func (el Element) DragAxisWhen(fn func() bool, axes ...style.Axis) Element {
 	el.DragAxis(axes...)
 	if id := el.node(); id != 0 {
-		el.c.e.touchOf(id).dragWhen = fn
+		t := el.c.e.touchOf(id)
+		t.dragWhen = fn
+		t.dragAxisWhere = nil
+	}
+	return el
+}
+
+// DragAxisWhere is DragAxis active only where fn reports true for local (x, y)
+// coordinates inside the element. Unlike DragWhere, it only claims movement
+// along the given axes, letting taps and drags on orthogonal axes pass through
+// to children (e.g., left-edge horizontal swipe-back over a vertically draggable
+// diff gutter).
+func (el Element) DragAxisWhere(fn func(x, y float32) bool, axes ...style.Axis) Element {
+	el.DragAxis(axes...)
+	if id := el.node(); id != 0 {
+		t := el.c.e.touchOf(id)
+		t.dragWhen = nil
+		t.dragAxisWhere = fn
 	}
 	return el
 }
@@ -729,6 +748,19 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 				return true
 			}
 			if t.grabs && e.pressed != 0 {
+				if axis == panX {
+					if d := f.dragAlongWhere(t.x0, t.y0, axis, dx); d != 0 && d != e.pressed {
+						if t.waiting {
+							t.waiting = false
+							f.stopTimers()
+						} else {
+							f.cancelPress()
+						}
+						f.pressOn(d)
+						t.taker = d
+						return false
+					}
+				}
 				t.taker = e.pressed
 				return false
 			}
@@ -1061,12 +1093,28 @@ func (f *fingers) dragActive(t *touchExt) bool {
 	if t == nil || t.drags == 0 {
 		return false
 	}
+	if t.dragAxisWhere != nil {
+		return true
+	}
 	if t.dragWhen == nil {
 		return true
 	}
 	var on bool
 	f.e.handle(func() { on = t.dragWhen() })
 	return on
+}
+
+func (f *fingers) dragActiveAt(id nodeID, t *touchExt, x, y float32) bool {
+	if t == nil || t.drags == 0 {
+		return false
+	}
+	if t.dragAxisWhere != nil {
+		r, p := f.e.absRect(id), f.e.unpose(id, Point{x, y})
+		var on bool
+		f.e.handle(func() { on = t.dragAxisWhere(p.X-r.X, p.Y-r.Y) })
+		return on
+	}
+	return f.dragActive(t)
 }
 
 func (f *fingers) follows(id nodeID) bool {
@@ -1321,7 +1369,7 @@ func (f *fingers) drags(id nodeID, x, y float32, axis panAxes) bool {
 	if !f.follows(id) {
 		return false
 	}
-	if xe := e.ext[id]; f.dragActive(xe.more.touch) {
+	if xe := e.ext[id]; f.dragActiveAt(id, xe.more.touch, x, y) {
 		return xe.more.touch.drags&axis != 0
 	}
 	if target, _ := f.panTarget(x, y, axis); target != 0 {
@@ -1354,7 +1402,34 @@ func (f *fingers) dragAlong(x, y float32, axis panAxes, toward float32) nodeID {
 		if e.disabledIn(id, 0) {
 			return 0
 		}
-		if xe := e.ext[id]; xe != nil && f.dragActive(xe.more.touch) && xe.more.touch.drags&axis != 0 && xe.more.onPointer != nil {
+		if xe := e.ext[id]; xe != nil && f.dragActiveAt(id, xe.more.touch, x, y) && xe.more.touch.drags&axis != 0 && xe.more.onPointer != nil {
+			return id
+		}
+		if v, h := f.scrollsAlong(id); axis == panY && v || axis == panX && h {
+			if toward <= 0 || f.pulls(id) || !f.atStart(id, axis) {
+				return 0
+			}
+		}
+	}
+	return 0
+}
+
+// dragAlongWhere finds an enclosing ancestor that explicitly claims axis at (x, y)
+// via DragAxisWhere, allowing directional edge gestures (such as swipe-back) to
+// arbitrate cleanly against a child's DragWhere without stealing taps or orthogonal drags.
+func (f *fingers) dragAlongWhere(x, y float32, axis panAxes, toward float32) nodeID {
+	e := f.e
+	start := e.pressHit(Point{x, y})
+	if e.pressed != 0 && !e.within(start, e.pressed) {
+		start = e.pressed
+	}
+	for id := start; id != 0; id = e.n(id).parent {
+		if e.disabledIn(id, 0) {
+			return 0
+		}
+		if xe := e.ext[id]; xe != nil && xe.more.touch != nil && xe.more.touch.dragAxisWhere != nil &&
+			xe.more.touch.drags&axis != 0 && xe.more.onPointer != nil &&
+			f.dragActiveAt(id, xe.more.touch, x, y) {
 			return id
 		}
 		if v, h := f.scrollsAlong(id); axis == panY && v || axis == panX && h {
