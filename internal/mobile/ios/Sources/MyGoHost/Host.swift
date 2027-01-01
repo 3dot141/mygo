@@ -1150,27 +1150,67 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         UIPasteboard.general.image = UIImage(data: Data(c.png))
     }
 
-    /// A menu shown by the app, as a context menu: an action sheet, from the
-    /// point on an iPad.
+    /// A menu shown by the app, as a context menu (e.g. Copy / Select All on a
+    /// Selectable container). Presents Apple's native UIEditMenuInteraction
+    /// Liquid Glass callout anchored at (c.x, c.y), falling back to a native
+    /// UIAlertController action sheet only if the surface cannot host it.
     func popupMenu(_ c: PopupMenuCall) {
-        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-        c.items.withUnsafeBytes { buf in
+        let items = Self.decodePopupMenuItems(c.items)
+        if !items.contains(where: { $0.id != 0 && $0.enabled }) {
+            Go.send(Event.menuPicked(req: c.req, item: 0))
+            return
+        }
+        if let surf = surface(c.id), surf.window != nil {
+            let pt = CGPoint(x: c.x, y: c.y)
+            if surf.presentPopupMenu(req: c.req, at: pt, items: items, fallback: { [weak self] in
+                self?.presentPopupMenuActionSheet(c, items: items)
+            }) {
+                return
+            }
+        }
+        presentPopupMenuActionSheet(c, items: items)
+    }
+
+    private static func decodePopupMenuItems(_ data: [UInt8]) -> [PopupMenuItem] {
+        var out: [PopupMenuItem] = []
+        data.withUnsafeBytes { buf in
             var r = WireReader(buf)
             while r.at < buf.count {
                 let id = r.int(), label = r.string(), enabled = r.bool(), checked = r.bool()
-                if id == 0 { continue }
-                let a = UIAlertAction(title: label, style: .default) { _ in
-                    Go.send(Event.menuPicked(req: c.req, item: id))
-                }
-                a.isEnabled = enabled
-                if checked { a.setValue(true, forKey: "checked") }
-                sheet.addAction(a)
+                out.append(PopupMenuItem(id: id, label: label, enabled: enabled, checked: checked))
             }
         }
+        return out
+    }
+
+    private func presentPopupMenuActionSheet(_ c: PopupMenuCall, items: [PopupMenuItem]) {
+        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        sheet.overrideUserInterfaceStyle = appearanceStyle
+        var answered = false
+        let req = c.req
+        let answer: (Int) -> Void = { [weak self] item in
+            guard !answered else { return }
+            answered = true
+            self?.actionSheetDelegates.removeValue(forKey: req)
+            Go.send(Event.menuPicked(req: req, item: item))
+        }
+        for it in items where it.id != 0 {
+            let a = UIAlertAction(title: PopupMenuHost.localizedTitle(it.label), style: .default) { _ in
+                answer(it.id)
+            }
+            a.isEnabled = it.enabled
+            if it.checked { a.setValue(true, forKey: "checked") }
+            sheet.addAction(a)
+        }
         sheet.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in
-            Go.send(Event.menuPicked(req: c.req, item: 0))
+            answer(0)
         })
         popover(sheet, x: c.x, y: c.y)
+        if let pop = sheet.popoverPresentationController {
+            let proxy = ActionSheetDismissProxy { answer(0) }
+            actionSheetDelegates[req] = proxy
+            pop.delegate = proxy
+        }
         present(sheet)
     }
 

@@ -442,13 +442,23 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         requestFrame()
     }
     override func touchesMoved(_ t: Set<UITouch>, with e: UIEvent?) {
-        for touch in t {
-            if let coalesced = e?.coalescedTouches(for: touch), coalesced.count > 1 {
-                for sample in coalesced {
-                    sendOne(touch, sample: sample, "move", with: e)
-                }
-            } else {
+        // During multi-touch (pinch-to-zoom), sending all coalesced samples of
+        // one finger before the other causes alternating midpoint/distance
+        // jitter; send the latest position per active touch instead, keeping
+        // high-rate coalesced samples for single-finger dragging/drawing.
+        if fingers.count > 1 || t.count > 1 {
+            for touch in t {
                 sendOne(touch, sample: touch, "move", with: e)
+            }
+        } else {
+            for touch in t {
+                if let coalesced = e?.coalescedTouches(for: touch), coalesced.count > 1 {
+                    for sample in coalesced {
+                        sendOne(touch, sample: sample, "move", with: e)
+                    }
+                } else {
+                    sendOne(touch, sample: touch, "move", with: e)
+                }
             }
         }
         // Arm this refresh on the main thread so CADisplayLink.tick queues
@@ -919,6 +929,7 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     private var menuTargetRect: CGRect = .zero
     private var menuVisible = false
     private var selectionProxy: SelectionMenuProxyView?
+    private lazy var popupMenuHost = PopupMenuHost(hostView: self)
     private lazy var editMenu: UIEditMenuInteraction = {
         let i = UIEditMenuInteraction(delegate: self)
         addInteraction(i)
@@ -968,6 +979,10 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         let customGroup = UIMenu(options: .displayInline, children: custom)
         children.insert(customGroup, at: 0)
         return UIMenu(children: children)
+    }
+
+    func presentPopupMenu(req: Int, at point: CGPoint, items: [PopupMenuItem], fallback: @escaping () -> Void) -> Bool {
+        popupMenuHost.present(req: req, at: point, items: items, fallback: fallback)
     }
 
     func hideEditMenu() {
@@ -1493,5 +1508,208 @@ private final class SelectionMenuProxyView: UITextView, UIEditMenuInteractionDel
 
     override func selectAll(_ sender: Any?) {
         onCommand?("selectAll")
+    }
+}
+
+struct PopupMenuItem {
+    let id: Int
+    let label: String
+    let enabled: Bool
+    let checked: Bool
+}
+
+/// Presents on-demand app ContextMenus (e.g. Selectable's Copy / Select All)
+/// using UIKit's native UIEditMenuInteraction (iOS 26 Liquid Glass callout)
+/// anchored at the touch point without requiring first-responder focus or
+/// opening the software keyboard.
+final class PopupMenuHost: NSObject, UIEditMenuInteractionDelegate {
+    private weak var hostView: UIView?
+    private lazy var interaction: UIEditMenuInteraction = {
+        let i = UIEditMenuInteraction(delegate: self)
+        hostView?.addInteraction(i)
+        return i
+    }()
+
+    private var activeReq: Int = 0
+    private var activeMenu: UIMenu?
+    private var targetPoint: CGPoint = .zero
+    private var didPresent = false
+    private var answered = false
+
+    init(hostView: UIView) {
+        self.hostView = hostView
+        super.init()
+    }
+
+    deinit {
+        cancelActiveIfUnanswered()
+    }
+
+    func cancelActiveIfUnanswered() {
+        guard activeReq != 0, !answered else { return }
+        let req = activeReq
+        activeReq = 0
+        activeMenu = nil
+        answered = true
+        Go.send(Event.menuPicked(req: req, item: 0))
+    }
+
+    func present(req: Int, at point: CGPoint, items: [PopupMenuItem], fallback: @escaping () -> Void) -> Bool {
+        guard let view = hostView, view.window != nil else { return false }
+        cancelActiveIfUnanswered()
+
+        let menu = buildMenu(req: req, items: items)
+        guard !menu.children.isEmpty else { return false }
+
+        let bounds = view.bounds
+        let safeTop = max(view.safeAreaInsets.top + 16, 16)
+        let raw = (point == .zero) ? CGPoint(x: bounds.midX, y: bounds.midY) : point
+        let clamped = CGPoint(
+            x: min(max(raw.x, 16), max(16, bounds.width - 16)),
+            y: min(max(raw.y, safeTop), max(safeTop, bounds.height - 16))
+        )
+
+        activeReq = req
+        activeMenu = menu
+        targetPoint = clamped
+        didPresent = false
+        answered = false
+
+        _ = interaction
+        let cfg = UIEditMenuConfiguration(identifier: NSNumber(value: req), sourcePoint: clamped)
+        cfg.preferredArrowDirection = clamped.y > safeTop + 80 ? .down : .up
+        interaction.presentEditMenu(with: cfg)
+
+        // Safety fallback: if UIKit suppresses UIEditMenuInteraction presentation
+        // (e.g. during a view-controller transition), fall back to UIAlertController
+        // so Go's PopupMenu request loop never stalls.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self else { return }
+            guard self.activeReq == req, !self.didPresent, !self.answered else { return }
+            self.activeReq = 0
+            self.activeMenu = nil
+            self.answered = true
+            fallback()
+        }
+        return true
+    }
+
+    private func buildMenu(req: Int, items: [PopupMenuItem]) -> UIMenu {
+        var groups: [[UIMenuElement]] = [[]]
+        for it in items {
+            if it.id == 0 {
+                if !(groups.last?.isEmpty ?? true) {
+                    groups.append([])
+                }
+                continue
+            }
+            let title = Self.localizedTitle(it.label)
+            let symbol = Self.symbolName(for: it.label)
+            let img = symbol.flatMap { UIImage(systemName: $0) }
+            var attrs: UIMenuElement.Attributes = []
+            if !it.enabled { attrs.insert(.disabled) }
+            let itemID = it.id
+            let act = UIAction(
+                title: title,
+                image: img,
+                attributes: attrs,
+                state: it.checked ? .on : .off
+            ) { [weak self] _ in
+                self?.finish(req: req, item: itemID)
+            }
+            groups[groups.count - 1].append(act)
+        }
+        let nonEmpty = groups.filter { !$0.isEmpty }
+        if nonEmpty.count <= 1 {
+            return UIMenu(title: "", children: nonEmpty.first ?? [])
+        }
+        let inlineMenus = nonEmpty.map { UIMenu(title: "", options: .displayInline, children: $0) }
+        return UIMenu(title: "", children: inlineMenus)
+    }
+
+    private func finish(req: Int, item: Int) {
+        guard activeReq == req, !answered else { return }
+        answered = true
+        activeReq = 0
+        activeMenu = nil
+        Go.send(Event.menuPicked(req: req, item: item))
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        menuFor configuration: UIEditMenuConfiguration,
+        suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+        activeMenu
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        targetRectFor configuration: UIEditMenuConfiguration
+    ) -> CGRect {
+        CGRect(x: targetPoint.x - 1, y: targetPoint.y, width: 2, height: 1)
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        willPresentMenuFor configuration: UIEditMenuConfiguration,
+        animator: UIEditMenuInteractionAnimating
+    ) {
+        didPresent = true
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        willDismissMenuFor configuration: UIEditMenuConfiguration,
+        animator: UIEditMenuInteractionAnimating
+    ) {
+        let req = activeReq
+        if req != 0 {
+            finish(req: req, item: 0)
+        }
+    }
+
+    static func localizedTitle(_ raw: String) -> String {
+        let lang = (Locale.preferredLanguages.first ?? "").lowercased()
+        let isZhHant = lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk")
+        let isZh = lang.hasPrefix("zh")
+        guard isZh else { return raw }
+        switch raw {
+        case "Copy":
+            return isZhHant ? "拷貝" : "拷贝"
+        case "Cut":
+            return isZhHant ? "剪下" : "剪切"
+        case "Paste":
+            return isZhHant ? "貼上" : "粘贴"
+        case "Select All":
+            return isZhHant ? "全選" : "全选"
+        case "Undo":
+            return isZhHant ? "還原" : "撤销"
+        case "Delete":
+            return isZhHant ? "刪除" : "删除"
+        case "Copy as Markdown":
+            return isZhHant ? "拷貝為 Markdown" : "拷贝为 Markdown"
+        default:
+            return raw
+        }
+    }
+
+    private static func symbolName(for raw: String) -> String? {
+        switch raw {
+        case "Copy", "拷贝", "复制", "拷貝", "Copy as Markdown":
+            return "doc.on.doc"
+        case "Cut", "剪切", "剪下":
+            return "scissors"
+        case "Paste", "粘贴", "貼上":
+            return "doc.on.clipboard"
+        case "Select All", "全选", "全選":
+            return "selection.pin.in.out"
+        case "Undo", "撤销", "還原":
+            return "arrow.uturn.backward"
+        case "Delete", "删除", "刪除":
+            return "trash"
+        default:
+            return nil
+        }
     }
 }
