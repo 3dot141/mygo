@@ -134,7 +134,7 @@ func TestTouchTextZoom(t *testing.T) {
 	withOverscroll(t, overscrollBounce)
 	type told struct {
 		menu, magnifier, finger Point
-		bounds                  Rect
+		bounds, magCaret        Rect
 		index                   int
 	}
 	at := func(z float32) told {
@@ -169,6 +169,7 @@ func TestTouchTextZoom(t *testing.T) {
 		tt.FingerMove(Point{from.X - 5*z, from.Y})
 		tt.FingerMove(w.finger)
 		w.magnifier, _ = tt.Magnifier()
+		w.magCaret, _ = tt.MagnifierCaret()
 		tt.FingerUp(w.finger)
 		return w
 	}
@@ -178,6 +179,9 @@ func TestTouchTextZoom(t *testing.T) {
 	}
 	if a.magnifier != a.finger || b.magnifier != b.finger {
 		t.Errorf("magnifier at %v under the finger at %v, %v under %v unzoomed", b.magnifier, b.finger, a.magnifier, a.finger)
+	}
+	if a.magCaret.H <= 0 || b.magCaret != (Rect{2 * a.magCaret.X, 2 * a.magCaret.Y, 2 * a.magCaret.W, 2 * a.magCaret.H}) {
+		t.Errorf("magnifier caret %v zoomed 2 times, %v unzoomed", b.magCaret, a.magCaret)
 	}
 	if b.bounds != (Rect{2 * a.bounds.X, 2 * a.bounds.Y, 2 * a.bounds.W, 2 * a.bounds.H}) {
 		t.Errorf("the client's bounds %v zoomed 2 times, %v unzoomed", b.bounds, a.bounds)
@@ -2100,5 +2104,169 @@ func TestTouchIOSLongPressShowsEditMenuForPasteAndAutoFill(t *testing.T) {
 		if menu, _ := tt.EditMenu(); menu == nil {
 			t.Errorf("long press on iOS password input should open edit menu for AutoFill/Paste, got nil")
 		}
+	})
+}
+
+// TestTouchMagnifierCaretTracksActiveSelection verifies that ShowMagnifier
+// always reports the live caret/handle rect in window coordinates across
+// read-only Selectable containers, standalone Selectable texts, and multiline
+// editable inputs (including unfocused long-press and dragging handleStart vs
+// handleEnd) so iOS UITextLoupeSession never snaps to a zero or stale caret.
+func TestTouchMagnifierCaretTracksActiveSelection(t *testing.T) {
+	t.Run("selectable-container", func(t *testing.T) {
+		withOverscroll(t, overscrollBounce)
+		tt := NewTester(func() {
+			Column().Selectable().Style(style.Padding(40), style.Gap(12)).Children(func() {
+				Text("alpha beta gamma delta").Style(style.Width(280))
+				Text("epsilon zeta eta theta").Style(style.Width(280))
+			})
+		}, 360, 260)
+		defer tt.Close()
+		tt.Frame()
+
+		r1, ok := tt.Find("alpha beta gamma delta")
+		if !ok {
+			t.Fatal("line 1 not found")
+		}
+		r2, ok := tt.Find("epsilon zeta eta theta")
+		if !ok {
+			t.Fatal("line 2 not found")
+		}
+		// Hold-drag across line 2 to select words.
+		from := Point{r2.X + 60, r2.Y + r2.H/2}
+		to := Point{r2.X + 160, r2.Y + r2.H/2}
+		tt.FingerDown(from)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerMove(to)
+		caretHold, ok := tt.MagnifierCaret()
+		if !ok {
+			t.Fatal("selectable container hold-drag: expected non-empty MagnifierCaret")
+		}
+		if caretHold.Y < r2.Y-4 || caretHold.Y > r2.Y+r2.H+4 || caretHold.X < r2.X {
+			t.Fatalf("selectable container hold-drag: MagnifierCaret %v outside line 2 %v", caretHold, r2)
+		}
+		tt.FingerUp(to)
+		tt.Frame()
+
+		// Drag start handle up into line 1: MagnifierCaret must follow start handle on line 1.
+		f := tt.e.touch.(*fingers)
+		ends, ok := f.scopeEnds()
+		if !ok {
+			t.Fatal("expected visible scope selection handles")
+		}
+		startPt := Point{float32(ends.start.X), float32(ends.start.Y - 4)}
+		dragUp := Point{r1.X + 20, r1.Y + r1.H/2 + 12}
+		tt.FingerDown(startPt)
+		tt.FingerMove(dragUp)
+		caretStart, ok := tt.MagnifierCaret()
+		if !ok {
+			t.Fatal("selectable container handleStart drag: expected non-empty MagnifierCaret")
+		}
+		if caretStart.Y < r1.Y-4 || caretStart.Y > r1.Y+r1.H+4 {
+			t.Fatalf("selectable container handleStart drag: MagnifierCaret %v not on line 1 %v", caretStart, r1)
+		}
+		tt.FingerUp(dragUp)
+		tt.Frame()
+
+		// Drag end handle on line 2: MagnifierCaret must follow end handle on line 2.
+		ends, ok = f.scopeEnds()
+		if !ok {
+			t.Fatal("expected scope handles after handleStart drag")
+		}
+		endPt := Point{float32(ends.end.X), float32(ends.end.Y + ends.end.H + 4)}
+		dragRight := Point{r2.X + 220, r2.Y + r2.H/2 + 12}
+		tt.FingerDown(endPt)
+		tt.FingerMove(dragRight)
+		caretEnd, ok := tt.MagnifierCaret()
+		if !ok {
+			t.Fatal("selectable container handleEnd drag: expected non-empty MagnifierCaret")
+		}
+		if caretEnd.Y < r2.Y-4 || caretEnd.Y > r2.Y+r2.H+4 {
+			t.Fatalf("selectable container handleEnd drag: MagnifierCaret %v not on line 2 %v", caretEnd, r2)
+		}
+		tt.FingerUp(dragRight)
+	})
+
+	t.Run("standalone-selectable-text", func(t *testing.T) {
+		withOverscroll(t, overscrollBounce)
+		tt := NewTester(func() {
+			Column().Style(style.Padding(40)).Children(func() {
+				Text("one two three four").Selectable().Style(style.Width(260))
+			})
+		}, 340, 180)
+		defer tt.Close()
+		tt.Frame()
+
+		r, ok := tt.Find("one two three four")
+		if !ok {
+			t.Fatal("standalone text not found")
+		}
+		from := Point{r.X + 12, r.Y + r.H/2}
+		to := Point{r.X + 110, r.Y + r.H/2}
+		tt.FingerDown(from)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerMove(to)
+		cr, ok := tt.MagnifierCaret()
+		if !ok {
+			t.Fatal("standalone Selectable text hold-drag: expected non-empty MagnifierCaret")
+		}
+		if cr.Y < r.Y-4 || cr.Y > r.Y+r.H+4 || cr.X < r.X {
+			t.Fatalf("standalone Selectable text hold-drag: MagnifierCaret %v outside %v", cr, r)
+		}
+		tt.FingerUp(to)
+	})
+
+	t.Run("editable-multiline-handles", func(t *testing.T) {
+		withOverscroll(t, overscrollBounce)
+		v := NewSignal("first line words\nsecond line words\nthird line words")
+		tt := NewTester(func() {
+			Column().Style(style.Padding(40)).Children(func() {
+				TextArea(v).Label("Editor").Style(style.Width(260), style.Height(140))
+			})
+		}, 340, 240)
+		defer tt.Close()
+		tt.Frame()
+
+		r := box(t, tt, "Editor")
+		// 1. Long-press directly on line 3 while unfocused: MagnifierCaret must be
+		// immediately on line 3 (never zero/top-left).
+		line3Pt := Point{r.X + 60, r.Y + 56}
+		tt.FingerDown(line3Pt)
+		tt.Advance(600 * time.Millisecond)
+		crHold, ok := tt.MagnifierCaret()
+		if !ok {
+			t.Fatal("unfocused editable long-press: expected non-empty MagnifierCaret")
+		}
+		if crHold.Y < r.Y+30 || crHold.Y > r.Y+r.H {
+			t.Fatalf("unfocused editable long-press: MagnifierCaret %v not on line 3 inside %v", crHold, r)
+		}
+		tt.FingerUp(line3Pt)
+		tt.Frame()
+
+		// 2. Select across line 1..line 3 and drag handleStart on line 1:
+		// MagnifierCaret must stay on line 1 (sel.Start), not line 3 (sel.End).
+		f := tt.e.touch.(*fingers)
+		c, ok := f.textClient()
+		if !ok {
+			t.Fatal("expected focused textClient")
+		}
+		c.setSelection(platform.TextRange{Start: 6, End: len(v.Peek()) - 2})
+		tt.Frame()
+		_, ends, _, ok := f.inputHandles()
+		if !ok {
+			t.Fatal("expected visible input handles")
+		}
+		startHandle := Point{float32(ends.start.X), float32(ends.start.Y - 4)}
+		dragLeft := Point{r.X + 14, float32(ends.start.Y) + 12}
+		tt.FingerDown(startHandle)
+		tt.FingerMove(dragLeft)
+		crStart, ok := tt.MagnifierCaret()
+		if !ok {
+			t.Fatal("editable handleStart drag: expected non-empty MagnifierCaret")
+		}
+		if crStart.Y >= float32(ends.end.Y)-4 {
+			t.Fatalf("editable handleStart drag: MagnifierCaret %v jumped toward end handle %v", crStart, ends.end)
+		}
+		tt.FingerUp(dragLeft)
 	})
 }

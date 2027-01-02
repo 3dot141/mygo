@@ -1772,11 +1772,15 @@ func (m *SetBackAvailable) Encode(w *Writer) {
 // Wait reports whether the caller waits for the host to run it.
 func (*SetBackAvailable) Wait() bool { return false }
 
-// ShowMagnifier is the system's magnifier of what is at a point.
+// ShowMagnifier is the system's magnifier of what is at a point, optionally anchored to the active caret/handle rect.
 type ShowMagnifier struct {
-	ID int
-	X  float64
-	Y  float64
+	ID          int
+	X           float64
+	Y           float64
+	CaretX      float64
+	CaretY      float64
+	CaretWidth  float64
+	CaretHeight float64
 }
 
 func (m *ShowMagnifier) Encode(w *Writer) {
@@ -1784,6 +1788,10 @@ func (m *ShowMagnifier) Encode(w *Writer) {
 	w.Int(m.ID)
 	w.Float(m.X)
 	w.Float(m.Y)
+	w.Float(m.CaretX)
+	w.Float(m.CaretY)
+	w.Float(m.CaretWidth)
+	w.Float(m.CaretHeight)
 }
 
 // Wait reports whether the caller waits for the host to run it.

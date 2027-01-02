@@ -225,6 +225,21 @@ func (f *fingers) selectableText() *textNode {
 	return tn
 }
 
+// textNodeEndAt returns the caret rect at rune index at in standalone
+// Selectable text tn (in content DIPs), and whether it is visible inside
+// its clip.
+func (f *fingers) textNodeEndAt(tn *textNode, at int) (platform.RectF, bool) {
+	e := f.e
+	lay, l, top := tn.layout()
+	box := e.absRect(tn.id)
+	ox, oy := box.X+l, box.Y+top
+	clip := e.clipOf(tn.id)
+	x, y, h := lay.Caret(at)
+	r := Rect{ox + x, oy + y, 0, h}
+	shows := r.X >= clip.X-1 && r.X <= clip.X+clip.W+1 && r.Y+h/2 >= clip.Y-1 && r.Y+h/2 <= clip.Y+clip.H+1
+	return rectF(e.posedRect(tn.id, r)), shows
+}
+
 // textNodeEnds returns the selection ends of a focused standalone
 // Selectable text whose selection a finger made.
 func (f *fingers) textNodeEnds() (selEnds, bool) {
@@ -232,26 +247,15 @@ func (f *fingers) textNodeEnds() (selEnds, bool) {
 	if tn == nil {
 		return selEnds{}, false
 	}
-	e := f.e
-	n := utf8.RuneCountInString(e.texts[tn.id])
+	n := utf8.RuneCountInString(f.e.texts[tn.id])
 	a, b := tn.sel()
 	a, b = min(a, n), min(b, n)
 	if a == b {
 		return selEnds{}, false
 	}
-	lay, l, top := tn.layout()
-	box := e.absRect(tn.id)
-	ox, oy := box.X+l, box.Y+top
-	clip := e.clipOf(tn.id)
-	endAt := func(at int) (platform.RectF, bool) {
-		x, y, h := lay.Caret(at)
-		r := Rect{ox + x, oy + y, 0, h}
-		shows := r.X >= clip.X-1 && r.X <= clip.X+clip.W+1 && r.Y+h/2 >= clip.Y-1 && r.Y+h/2 <= clip.Y+clip.H+1
-		return rectF(e.posedRect(tn.id, r)), shows
-	}
 	var s selEnds
-	s.start, s.startShows = endAt(a)
-	s.end, s.endShows = endAt(b)
+	s.start, s.startShows = f.textNodeEndAt(tn, a)
+	s.end, s.endShows = f.textNodeEndAt(tn, b)
 	return s, s.startShows || s.endShows
 }
 
@@ -592,12 +596,62 @@ func (f *fingers) dragHandle(x, y float32) {
 	f.magnify(x, y)
 }
 
+// magnifierCaret returns the active caret or dragged handle rect (in content
+// DIPs) for the current touch selection gesture, or false when none is visible.
+func (f *fingers) magnifierCaret() (platform.RectF, bool) {
+	e := f.e
+	if id := e.focused; id != 0 && e.n(id).flags&flagTextInput != 0 && e.n(id).flags&flagRemoved == 0 {
+		if c, ok := f.textClient(); ok {
+			sel := c.Selection()
+			var idx int
+			switch f.tx.held {
+			case handleStart:
+				idx = sel.Range.Start
+			case handleEnd, handleCaret:
+				idx = sel.Range.End
+			default:
+				idx = sel.Caret()
+			}
+			if b, _, got := c.BoundsForRange(platform.TextRange{Start: idx, End: idx}); got && b.H > 0 {
+				clip := e.clipOf(id)
+				r := e.posedRect(id, e.absRect(id))
+				if b.X >= float64(clip.X)-1 && b.X <= float64(clip.X+clip.W)+1 &&
+					b.Y+b.H/2 >= float64(clip.Y)-1 && b.Y+b.H/2 <= float64(clip.Y+clip.H)+1 &&
+					b.Y+b.H >= float64(r.Y)-1 && b.Y <= float64(r.Y+r.H)+1 {
+					return b, true
+				}
+			}
+		}
+	}
+	if sc := f.scope(); sc != nil {
+		if sc.caret.id != 0 && sc.index(sc.caret.id) >= 0 {
+			p := textPoint{sc.caret.id, max(0, min(sc.caret.at, sc.runes(sc.caret.id)))}
+			if r, shows := f.textEnd(sc, p); shows && r.H > 0 {
+				return r, true
+			}
+		}
+	}
+	if tn := f.selectableText(); tn != nil {
+		n := utf8.RuneCountInString(e.texts[tn.id])
+		at := max(0, min(tn.caret, n))
+		if r, shows := f.textNodeEndAt(tn, at); shows && r.H > 0 {
+			return r, true
+		}
+	}
+	return platform.RectF{}, false
+}
+
 // magnify shows the system's magnifier over a finger at x, y, which moves
 // what is selected.
 func (f *fingers) magnify(x, y float32) {
 	// The system's magnifier is in the window's DIPs, which a zoom scales.
 	at := f.e.windowPoint(Point{x, y})
-	f.touchSurface(func(s platform.TouchSurface) { s.ShowMagnifier(float64(at.X), float64(at.Y)) })
+	var caret platform.RectF
+	if r, ok := f.magnifierCaret(); ok {
+		wr := f.e.windowRect(Rect{float32(r.X), float32(r.Y), float32(r.W), float32(r.H)})
+		caret = platform.RectF{X: float64(wr.X), Y: float64(wr.Y), W: float64(wr.W), H: float64(wr.H)}
+	}
+	f.touchSurface(func(s platform.TouchSurface) { s.ShowMagnifier(float64(at.X), float64(at.Y), caret) })
 	f.tx.caretAt = f.now()
 	f.e.mark(f.e.root, dirtyPaint)
 	f.e.wake()

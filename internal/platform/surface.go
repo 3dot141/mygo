@@ -438,8 +438,10 @@ type TouchSurface interface {
 	// for loses the focus or a finger lands elsewhere.
 	HideEditMenu()
 	// ShowMagnifier shows the system's magnifier of what is at a point in
-	// DIPs, as a finger drags a text handle, until HideMagnifier.
-	ShowMagnifier(x, y float64)
+	// DIPs, optionally anchored to the active caret/handle rect in window
+	// DIPs (zero when unavailable), as a finger drags a text handle, until
+	// HideMagnifier.
+	ShowMagnifier(x, y float64, caret RectF)
 	HideMagnifier()
 	// SetBackAvailable tells whether the content takes the system's back:
 	// without, it leaves the app, as the system's predictive back shows.

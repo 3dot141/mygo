@@ -1194,11 +1194,19 @@ public struct ShowMagnifierCall {
     public var id: Int = 0
     public var x: Double = 0
     public var y: Double = 0
+    public var caretX: Double = 0
+    public var caretY: Double = 0
+    public var caretWidth: Double = 0
+    public var caretHeight: Double = 0
     public init() {}
     init(_ r: inout WireReader) {
         id = r.int()
         x = r.float()
         y = r.float()
+        caretX = r.float()
+        caretY = r.float()
+        caretWidth = r.float()
+        caretHeight = r.float()
     }
 }
 
@@ -1765,7 +1773,7 @@ public protocol HostCalls: AnyObject {
     func hideMenu(_ c: HideMenuCall)
     /// whether the content takes the system's back
     func setBackAvailable(_ c: SetBackAvailableCall)
-    /// the system's magnifier of what is at a point
+    /// the system's magnifier of what is at a point, optionally anchored to the active caret/handle rect
     func showMagnifier(_ c: ShowMagnifierCall)
     func hideMagnifier(_ c: HideMagnifierCall)
     /// the metrics of a font (Android's Paint): ascent and descent, x-height and cap height, underline and strikethrough

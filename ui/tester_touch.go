@@ -112,11 +112,12 @@ func (t *Tester) Haptics() []string {
 // testTouch is a Tester's window as a touch screen's surface: it keeps
 // the edit menu and the magnifier showing.
 type testTouch struct {
-	menu      []string
-	menuAt    Point
-	menuText  string
-	magnifier *Point
-	haptics   []string
+	menu           []string
+	menuAt         Point
+	menuText       string
+	magnifier      *Point
+	magnifierCaret Rect
+	haptics        []string
 }
 
 func (h *testHost) touchSurface() platform.TouchSurface { return &h.touch }
@@ -128,10 +129,11 @@ func (s *testTouch) ShowEditMenu(x, y float64, actions []string, text string) {
 	s.menu, s.menuAt, s.menuText = actions, Point{float32(x), float32(y)}, text
 }
 func (s *testTouch) HideEditMenu() { s.menu, s.menuText = nil, "" }
-func (s *testTouch) ShowMagnifier(x, y float64) {
+func (s *testTouch) ShowMagnifier(x, y float64, caret platform.RectF) {
 	s.magnifier = &Point{float32(x), float32(y)}
+	s.magnifierCaret = Rect{float32(caret.X), float32(caret.Y), float32(caret.W), float32(caret.H)}
 }
-func (s *testTouch) HideMagnifier()        { s.magnifier = nil }
+func (s *testTouch) HideMagnifier()        { s.magnifier = nil; s.magnifierCaret = Rect{} }
 func (s *testTouch) SetBackAvailable(bool) {}
 
 // EditMenu returns the commands of the system's edit menu showing over
@@ -150,4 +152,13 @@ func (t *Tester) Magnifier() (Point, bool) {
 		return *m, true
 	}
 	return Point{}, false
+}
+
+// MagnifierCaret reports the active caret/handle rect passed with the last
+// ShowMagnifier call, and whether a non-empty rect was provided.
+func (t *Tester) MagnifierCaret() (Rect, bool) {
+	if t.h.touch.magnifier == nil || t.h.touch.magnifierCaret.H <= 0 {
+		return Rect{}, false
+	}
+	return t.h.touch.magnifierCaret, true
 }

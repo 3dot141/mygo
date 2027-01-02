@@ -177,7 +177,7 @@ var calls = []msg{
 		args: []field{f("ID", "int"), f("X", "float"), f("Y", "float"), f("Actions", "strings"), f("Text", "string")}},
 	{name: "HideMenu", doc: "takes the edit menu of ShowMenu away", args: []field{f("ID", "int")}},
 	{name: "SetBackAvailable", doc: "whether the content takes the system's back", args: []field{f("ID", "int"), f("On", "bool")}},
-	{name: "ShowMagnifier", doc: "the system's magnifier of what is at a point", args: []field{f("ID", "int"), f("X", "float"), f("Y", "float")}},
+	{name: "ShowMagnifier", doc: "the system's magnifier of what is at a point, optionally anchored to the active caret/handle rect", args: []field{f("ID", "int"), f("X", "float"), f("Y", "float"), f("CaretX", "float"), f("CaretY", "float"), f("CaretWidth", "float"), f("CaretHeight", "float")}},
 	{name: "HideMagnifier", args: []field{f("ID", "int")}},
 	{name: "TextMetrics", doc: "the metrics of a font (Android's Paint): ascent and descent, x-height and cap height, underline and strikethrough", wait: true,
 		args: []field{f("Family", "string"), f("Size", "float"), f("Weight", "int"), f("Italic", "bool")},

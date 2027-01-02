@@ -1211,11 +1211,19 @@ class ShowMagnifierCall(
     @JvmField var id: Long = 0L,
     @JvmField var x: Double = 0.0,
     @JvmField var y: Double = 0.0,
+    @JvmField var caretX: Double = 0.0,
+    @JvmField var caretY: Double = 0.0,
+    @JvmField var caretWidth: Double = 0.0,
+    @JvmField var caretHeight: Double = 0.0,
 ) {
     constructor(r: WireReader) : this() {
         id = r.int()
         x = r.float()
         y = r.float()
+        caretX = r.float()
+        caretY = r.float()
+        caretWidth = r.float()
+        caretHeight = r.float()
     }
 }
 
@@ -1781,7 +1789,7 @@ interface HostCalls {
     fun hideMenu(c: HideMenuCall)
     /** whether the content takes the system's back */
     fun setBackAvailable(c: SetBackAvailableCall)
-    /** the system's magnifier of what is at a point */
+    /** the system's magnifier of what is at a point, optionally anchored to the active caret/handle rect */
     fun showMagnifier(c: ShowMagnifierCall)
     fun hideMagnifier(c: HideMagnifierCall)
     /** the metrics of a font (Android's Paint): ascent and descent, x-height and cap height, underline and strikethrough */

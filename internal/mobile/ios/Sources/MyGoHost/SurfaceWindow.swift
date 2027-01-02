@@ -1196,11 +1196,16 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
 
     func showMagnifier(_ c: ShowMagnifierCall) {
         let at = CGPoint(x: c.x, y: c.y)
+        let candidate = CGRect(x: c.caretX, y: c.caretY, width: max(c.caretWidth, 2), height: c.caretHeight)
+        let validCaret = c.caretHeight > 0 &&
+            c.caretX.isFinite && c.caretY.isFinite && c.caretWidth.isFinite && c.caretHeight.isFinite &&
+            bounds.insetBy(dx: -24, dy: -24).intersects(candidate)
+        let target = validCaret ? candidate : CGRect(x: at.x - 1, y: at.y - 11, width: 2, height: 22)
         if let l = loupe {
-            l.move(to: at, withCaretRect: caret, trackingCaret: true)
+            l.move(to: at, withCaretRect: target, trackingCaret: true)
         } else {
             let l = UITextLoupeSession.begin(at: at, fromSelectionWidgetView: nil, in: self)
-            l?.move(to: at, withCaretRect: caret, trackingCaret: true)
+            l?.move(to: at, withCaretRect: target, trackingCaret: true)
             loupe = l
         }
     }

@@ -55,6 +55,26 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+func TestShowMagnifierRoundTrip(t *testing.T) {
+	m := ShowMagnifier{
+		ID: 4, X: 120.5, Y: 340.25,
+		CaretX: 118.0, CaretY: 326.0, CaretWidth: 2.0, CaretHeight: 20.5,
+	}
+	var w Writer
+	m.Encode(&w)
+	r := Reader{Buf: w.Buf}
+	if op := r.Uvarint(); op != CallShowMagnifier {
+		t.Fatalf("op = %d, want %d", op, CallShowMagnifier)
+	}
+	got := ShowMagnifier{
+		ID: r.Int(), X: r.Float(), Y: r.Float(),
+		CaretX: r.Float(), CaretY: r.Float(), CaretWidth: r.Float(), CaretHeight: r.Float(),
+	}
+	if r.Err != nil || got != m {
+		t.Errorf("decoded %+v (err %v), want %+v", got, r.Err, m)
+	}
+}
+
 // A message cut short reads as zeros and reports it.
 func TestShort(t *testing.T) {
 	r := Reader{Buf: []byte{5}}

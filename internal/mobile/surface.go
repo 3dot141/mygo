@@ -399,8 +399,11 @@ func (s *surface) SetTitleScroll(y float64) {
 	s.w.b.call(&wire.SetTitleScroll{ID: s.w.id, Y: y}, nil)
 }
 
-func (s *surface) ShowMagnifier(x, y float64) {
-	s.w.b.call(&wire.ShowMagnifier{ID: s.w.id, X: x, Y: y}, nil)
+func (s *surface) ShowMagnifier(x, y float64, caret platform.RectF) {
+	s.w.b.call(&wire.ShowMagnifier{
+		ID: s.w.id, X: x, Y: y,
+		CaretX: caret.X, CaretY: caret.Y, CaretWidth: caret.W, CaretHeight: caret.H,
+	}, nil)
 }
 
 func (s *surface) HideMagnifier() { s.w.b.call(&wire.HideMagnifier{ID: s.w.id}, nil) }
